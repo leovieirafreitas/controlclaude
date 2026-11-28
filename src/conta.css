@@ -196,6 +196,12 @@ td.empty { text-align: center; color: var(--muted); padding: 24px; }
 .seats-stepper .btn { width: 48px; height: 48px; padding: 0; font-size: 22px; }
 #seats-n { font-size: 32px; font-weight: 700; min-width: 2ch; }
 .seats-total { font-size: 16px; margin: 6px 0 14px; }
+.seats-emails { display: grid; gap: 10px; text-align: left; margin: 0 0 14px; }
+.seats-emails:empty { display: none; }
+.seats-emails .title { margin: 0; font-weight: 600; }
+.seats-emails label { display: grid; gap: 4px; font-size: 14px; }
+.seats-err { color: var(--bad); margin: 0 0 12px; font-size: 14px; }
+.plan-seats { margin: -4px 0 12px; overflow-wrap: anywhere; }
 .seats-note { display: block; font-size: 13px; }
 
 /* confirmação do banco (3DS) */

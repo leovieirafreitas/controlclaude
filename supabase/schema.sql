@@ -217,3 +217,8 @@ create table if not exists public.waitlist (
   whatsapp_error text
 );
 alter table public.waitlist enable row level security;  -- sem políticas: só o servidor acessa
+
+-- v19: e-mail de cada vaga além da 1ª (a 1ª é subscribers.email), separados por vírgula. Cada um recebe o
+-- próprio convite do Claude. O cliente informa ao escolher as vagas; o admin pode corrigir no painel.
+-- (o servidor também cria esta coluna sozinho ao iniciar)
+alter table public.subscribers add column if not exists seat_emails text;

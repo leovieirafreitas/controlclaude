@@ -50,7 +50,7 @@ function render() {
   $('#sub-rows').innerHTML = list.map((s) => `
     <tr>
       <td><strong>${esc(s.name)}</strong>${unpaidLine(s)}${s.notes ? `<div class="muted small note-wrap">${esc(s.notes)}</div>` : ''}</td>
-      <td>${esc(s.email)}<div class="muted">${esc(s.phone)}${s.birth_date ? ` · nasc. ${fmtDate(s.birth_date)}` : ''}</div>${workspaceLine(s)}</td>
+      <td>${esc(s.email)}<div class="muted">${esc(s.phone)}${s.birth_date ? ` · nasc. ${fmtDate(s.birth_date)}` : ''}</div>${workspaceLine(s)}${(s.seat_emails || '').split(/,\s*/).filter(Boolean).map((e) => `<div class="ws-line" title="E-mail de outra vaga">${esc(e)}</div>`).join('')}</td>
       <td>${esc(s.plan_name)}${s.seats > 1 ? ` <span class="badge b-ativo">${s.seats} vagas</span>` : ''} <span class="muted">· ${brl(s.price_cents)}</span>${s.plan_price_cents != null && s.plan_price_cents * (s.seats || 1) !== s.price_cents ? `<div class="muted small" title="Valor travado de quando assinou">preço atual do plano: ${brl(s.plan_price_cents * (s.seats || 1))}</div>` : ''}</td>
       <td>${fmtDate(s.start_date)}</td>
       <td>dia ${s.due_day}</td>
@@ -91,7 +91,11 @@ async function openSubscriber(sub) {
   // mudou o plano ou as vagas: sugere valor da vaga × vagas (o admin pode digitar outro)
   const suggest = () => { f.monthly.value = toReais((planPrice(f.plan_id.value) ?? 0) * Math.max(1, Number(f.seats.value) || 1)); };
   f.plan_id.onchange = suggest;
-  f.seats.oninput = suggest;
+  // e-mails das outras vagas (a 1ª vaga é o e-mail do assinante): só aparece com mais de uma vaga
+  f.seat_emails.value = (sub?.seat_emails || '').split(/,\s*/).filter(Boolean).join('\n');
+  const showSeatEmails = () => $('#sub-seat-emails').classList.toggle('hidden', (Number(f.seats.value) || 1) <= 1 && !f.seat_emails.value.trim());
+  showSeatEmails();
+  f.seats.oninput = () => { suggest(); showSeatEmails(); };
   $('#dlg-sub').showModal();
 }
 

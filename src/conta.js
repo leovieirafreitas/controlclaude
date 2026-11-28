@@ -334,6 +334,9 @@ function render(data) {
     $('#plan-price').textContent = sub.seats > 1
       ? `${brl(sub.plan.price_cents)} por mês (${sub.seats} × ${brl(Math.round(sub.plan.price_cents / sub.seats))})`
       : `${brl(sub.plan.price_cents)} por mês`;
+    const seatList = sub.seats > 1 && sub.seat_emails?.length ? sub.seat_emails : null;
+    $('#plan-seats').classList.toggle('hidden', !seatList);
+    if (seatList) $('#plan-seats').textContent = `E-mails das outras vagas: ${seatList.join(', ')}`;
     $('#since').textContent = fmtDate(sub.start_date);
     $('#due').textContent = `Todo dia ${sub.due_day}`;
     const scheduled = active && Boolean(sub.cancel_at);
@@ -404,11 +407,14 @@ async function choosePlan(planId) {
   const sub = state?.subscription;
   const locked = sub && sub.plan.id === Number(planId) && ['ativo', 'pausado'].includes(sub.status);
   let seats = 1;
+  let seatEmails = [];
   if (plan && plan.max_seats > 1 && !locked) {
-    seats = await askSeats(plan, sub?.plan.id === plan.id ? sub.seats : 1);
-    if (!seats) return; // desistiu
+    const same = sub?.plan.id === plan.id;
+    const picked = await askSeats(plan, same ? sub.seats : 1, same ? sub.seat_emails : []);
+    if (!picked) return; // desistiu
+    ({ seats, emails: seatEmails } = picked);
   }
-  const view = await call('/subscribe', { method: 'POST', body: { plan_id: planId, seats } });
+  const view = await call('/subscribe', { method: 'POST', body: { plan_id: planId, seats, seat_emails: seatEmails } });
   render(view);
   if (view.manual) {
     flash(view.manual.pix_key ? `Plano escolhido! Pague via Pix na chave ${view.manual.pix_key}.` : 'Plano escolhido! Entraremos em contato para o pagamento.', 'ok');
@@ -417,16 +423,49 @@ async function choosePlan(planId) {
   openPayment(cardMode());
 }
 
-/** Pergunta quantas vagas (1 até o máximo do plano). Devolve o número ou null se fechar. */
-function askSeats(plan, initial = 1) {
+/**
+ * Pergunta quantas vagas (1 até o máximo do plano) e o e-mail de cada vaga além da 1ª (a 1ª é o e-mail do cadastro).
+ * Devolve { seats, emails } ou null se fechar.
+ */
+function askSeats(plan, initial = 1, initialEmails = []) {
   const max = Math.max(1, Math.min(plan.max_seats, plan.licenses_left ?? plan.max_seats));
   let n = Math.min(Math.max(1, initial), max);
   const dlg = $('#seats-dlg');
+  const box = $('#seats-emails');
+  const err = $('#seats-err');
+  const own = state?.customer?.email || '';
+  const typed = [...(initialEmails || [])];
+  const inputs = () => [...box.querySelectorAll('input[name="seat_email"]')];
+  const paintEmails = () => {
+    inputs().forEach((i, k) => { typed[k] = i.value; }); // guarda o que já foi digitado
+    box.innerHTML = n > 1 ? `
+      <p class="title">E-mail de cada vaga</p>
+      <p class="muted small">Cada vaga é ativada em um e-mail diferente, que recebe o próprio convite da Anthropic para o Claude. Pode ser outro e-mail seu (um segundo Gmail, por exemplo) ou de outra pessoa.</p>
+      <label>Vaga 1 (você)<input type="email" value="${esc(own)}" disabled></label>
+      ${Array.from({ length: n - 1 }, (_, k) => `
+        <label>Vaga ${k + 2}<input type="email" name="seat_email" required maxlength="160" autocomplete="off" placeholder="outro e-mail (ex.: seunome@gmail.com)" value="${esc(typed[k] || '')}"></label>`).join('')}` : '';
+  };
   const paint = () => {
     $('#seats-n').textContent = n;
     $('#seats-total').innerHTML = `<strong>${brl(plan.price_cents * n)}</strong>/mês${n > 1 ? ` <span class="muted">(${n} × ${brl(plan.price_cents)})</span>` : ''}`;
     $('#seats-minus').disabled = n <= 1;
     $('#seats-plus').disabled = n >= max;
+    err.classList.add('hidden');
+    paintEmails();
+  };
+  // "Continuar": cada vaga com um e-mail diferente (o servidor confere de novo)
+  dlg.querySelector('form').onsubmit = (e) => {
+    if (e.submitter?.value !== 'ok') return;
+    const list = inputs().map((i) => i.value.trim().toLowerCase());
+    const all = [own.toLowerCase(), ...list];
+    const dup = list.find((v, k) => all.indexOf(v) !== k + 1);
+    if (dup) {
+      e.preventDefault();
+      err.textContent = dup === own.toLowerCase()
+        ? `${dup} já é o seu e-mail (vaga 1). Use um e-mail diferente para cada vaga.`
+        : `O e-mail ${dup} aparece duas vezes. Cada vaga precisa de um e-mail diferente.`;
+      err.classList.remove('hidden');
+    }
   };
   $('#seats-plan').textContent = plan.name;
   $('#seats-max').textContent = max === 1 ? 'Só há 1 vaga livre neste plano agora.' : `Você pode escolher de 1 a ${max} vagas. Cada vaga é um acesso separado.`;
@@ -434,7 +473,7 @@ function askSeats(plan, initial = 1) {
   $('#seats-plus').onclick = () => { if (n < max) { n++; paint(); } };
   paint();
   return new Promise((resolve) => {
-    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? n : null);
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? { seats: n, emails: inputs().map((i) => i.value.trim().toLowerCase()) } : null);
     dlg.returnValue = '';
     dlg.showModal();
   });

@@ -115,7 +115,7 @@ const fire = (p) => { Promise.resolve(p).catch(() => {}); };
 
 async function subscriberInfo(subscriberId) {
   return get(`
-    SELECT s.id, s.name, s.email, s.phone, s.birth_date, s.due_day, s.start_date,
+    SELECT s.id, s.name, s.email, s.seat_emails, s.phone, s.birth_date, s.due_day, s.start_date,
            p.name || CASE WHEN s.seats > 1 THEN ' (' || s.seats || ' vagas)' ELSE '' END AS plan_name, COALESCE(s.monthly_cents, p.price_cents) AS price_cents,
            s.card_last4, s.next_charge_date,
            (SELECT COUNT(*) FROM payments WHERE subscriber_id = s.id) AS payments_count
@@ -125,8 +125,9 @@ async function subscriberInfo(subscriberId) {
 const contactLines = (s) => [
   `👤 *Cliente:* ${s.name}`,
   `📧 *E-mail:* ${s.email || '—'}`,
+  s.seat_emails ? `📧 *Outras vagas:* ${s.seat_emails}` : null,
   `📱 *WhatsApp:* ${s.phone || '—'}`,
-];
+].filter(Boolean);
 
 /** Valores das variáveis dos modelos ({nome}, {plano}...) para um assinante. */
 const varsFor = (s, extra = {}) => ({

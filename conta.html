@@ -121,6 +121,7 @@
           </div>
           <p class="plan-name" id="plan-name"></p>
           <p class="plan-price" id="plan-price"></p>
+          <p class="muted small plan-seats hidden" id="plan-seats"></p>
           <dl class="facts">
             <div><dt>Assinante desde</dt><dd id="since"></dd></div>
             <div><dt>Vencimento</dt><dd id="due"></dd></div>
@@ -202,8 +203,10 @@
         <button type="button" class="btn btn-outline" id="seats-plus" aria-label="Mais uma vaga">+</button>
       </div>
       <p class="seats-total" id="seats-total"></p>
+      <div class="seats-emails" id="seats-emails"></div>
+      <p class="seats-err hidden" id="seats-err" role="alert"></p>
       <div class="actions-row">
-        <button class="btn btn-ghost" value="cancel">Voltar</button>
+        <button class="btn btn-ghost" value="cancel" formnovalidate>Voltar</button>
         <button class="btn btn-primary" value="ok">Continuar</button>
       </div>
     </form>

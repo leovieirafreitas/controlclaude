@@ -8,7 +8,7 @@
 import { Router } from 'express';
 import { all, get, run } from './db.js';
 import { firstCharge, prorataConfig, dueDate, currentCycle, shiftMonth, salesWindowToday, salesClosedMessage } from './prorata.js';
-import { ApiError, h, str, todayISO, getSettings, SOLD_OUT_SQL, LICENSES_LEFT_SQL, planSoldOut, checkSeats } from './routes.js';
+import { ApiError, h, str, todayISO, getSettings, SOLD_OUT_SQL, LICENSES_LEFT_SQL, planSoldOut, checkSeats, checkSeatEmails, seatEmailsReady } from './routes.js';
 import { EMAIL_RE, OtpSilentError, checkCode, issueCode, makeSession, normEmail } from './otp.js';
 import { checkPasswordRules, hashPassword, verifyPassword } from './password.js';
 import { notifyCancel, notifyKeep, notifySignup, notifyCardRejected, notifyAdmin } from './whatsapp.js';
@@ -374,6 +374,7 @@ async function memberViewByEmail(email) {
     }
     subscription = {
       status: sub.status, start_date: sub.start_date, due_day: sub.due_day, cancel_at: sub.cancel_at || null, seats: Number(sub.seats) || 1,
+      seat_emails: sub.seat_emails ? sub.seat_emails.split(/,\s*/).filter(Boolean) : [],
       plan: { id: sub.plan_id, name: sub.plan_name, price_cents: sub.price_cents, description: sub.plan_description,
         sold_out: sub.plan_sold_out && !HOLDS_LICENSE.includes(sub.status) },
       next_charge: { month: next, current_paid: !first && next !== cur, amount_cents: first ? first.cents : sub.price_cents },
@@ -444,17 +445,20 @@ memberApi.post('/subscribe', h(async (req) => {
     throw new ApiError(409, seats > 1 ? `Não há ${seats} vagas livres no ${plan.name} agora. Escolha menos vagas ou fale com o suporte.` : SOLD_OUT_MSG);
   }
   const total = plan.price_cents * seats;
+  // e-mail de cada vaga além da 1ª (a 1ª é o e-mail do cadastro): cada um recebe o próprio convite do Claude
+  await seatEmailsReady();
+  const seatEmails = holdsLicense ? sub.seat_emails : checkSeatEmails(req.body?.seat_emails, seats, c.email, { required: true });
 
   const today = todayISO();
   let subId = sub?.id;
   if (!sub) {
     const ins = await run(`
-      INSERT INTO subscribers (customer_id, name, email, phone, birth_date, plan_id, start_date, due_day, status, notes, monthly_cents, seats)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'aguardando', 'Cadastro pela área do assinante', ?, ?) RETURNING id`,
-    [c.id, c.name, c.email, c.phone, c.birth_date, plan.id, today, Math.min(Number(today.slice(8, 10)), 28), total, seats]);
+      INSERT INTO subscribers (customer_id, name, email, phone, birth_date, plan_id, start_date, due_day, status, notes, monthly_cents, seats, seat_emails)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'aguardando', 'Cadastro pela área do assinante', ?, ?, ?) RETURNING id`,
+    [c.id, c.name, c.email, c.phone, c.birth_date, plan.id, today, Math.min(Number(today.slice(8, 10)), 28), total, seats, seatEmails]);
     subId = ins.rows[0].id;
   } else if (sub.plan_id !== plan.id) {
-    await run("UPDATE subscribers SET plan_id = ?, monthly_cents = ?, seats = ?, status = CASE WHEN status = 'cancelado' THEN 'aguardando' ELSE status END, mp_preapproval_pending = NULL WHERE id = ?", [plan.id, total, seats, sub.id]);
+    await run("UPDATE subscribers SET plan_id = ?, monthly_cents = ?, seats = ?, seat_emails = ?, status = CASE WHEN status = 'cancelado' THEN 'aguardando' ELSE status END, mp_preapproval_pending = NULL WHERE id = ?", [plan.id, total, seats, seatEmails, sub.id]);
     // Link de assinatura gerado para o plano anterior deixa de valer (o valor era outro)
     if (sub.mp_preapproval_pending) {
       cancelPreapproval(sub.mp_preapproval_pending).catch((e) => console.error('Mercado Pago (cancelar link antigo):', e.message));
@@ -462,7 +466,7 @@ memberApi.post('/subscribe', h(async (req) => {
     await setAutopayAmount(sub, total).catch((e) => console.error('Mercado Pago (valor da renovação):', e.message));
   } else if (sub.status === 'cancelado' || (sub.status === 'aguardando' && !(await get('SELECT 1 AS x FROM payments WHERE subscriber_id = ?', [sub.id])))) {
     // voltou depois de cancelar, ou ainda não tinha pago nada: assina pelo preço atual do plano (e pode mudar as vagas)
-    await run('UPDATE subscribers SET monthly_cents = ?, seats = ? WHERE id = ?', [total, seats, sub.id]);
+    await run('UPDATE subscribers SET monthly_cents = ?, seats = ?, seat_emails = ? WHERE id = ?', [total, seats, seatEmails, sub.id]);
   }
 
   // Cliente NOVO (nunca pagou): vencimento no dia fixo, com o 1º pagamento proporcional (pro rata)

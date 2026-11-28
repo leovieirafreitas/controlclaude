@@ -25,6 +25,7 @@ export class ApiError extends Error {
 
 export { todayISO } from './time.js'; // AAAA-MM-DD no fuso do negócio (Manaus), não no do servidor
 import { todayISO } from './time.js';
+import { EMAIL_RE, normEmail } from './otp.js';
 import { currentCycle, dueDate as cycleDueDate } from './prorata.js';
 
 function toCents(value) {
@@ -93,6 +94,38 @@ export function checkSeats(v, maxSeats = 1) {
   if (!Number.isInteger(n) || n < 1) throw new ApiError(400, 'Quantidade de vagas inválida.');
   if (n > max) throw new ApiError(400, max === 1 ? 'Este plano é de uma vaga só.' : `Máximo de ${max} vagas neste plano.`);
   return n;
+}
+
+// E-mails das outras vagas (a 1ª vaga é o e-mail do titular): cada um recebe o próprio convite do Claude.
+// A coluna é criada sozinha ao iniciar (o mesmo SQL está em supabase/schema.sql, v19).
+let seatColumn = null;
+export function seatEmailsReady() {
+  seatColumn ||= run('alter table public.subscribers add column if not exists seat_emails text').catch((e) => { seatColumn = null; throw e; });
+  return seatColumn;
+}
+seatEmailsReady().catch((e) => console.error('Vagas (criar coluna seat_emails):', e.message));
+
+/**
+ * Confere os e-mails das outras vagas (lista ou texto separado por vírgula/linha).
+ * `required`: precisa de um e-mail para cada vaga além da 1ª (cliente assinando).
+ * Devolve "a@x.com, b@y.com" ou null.
+ */
+export function checkSeatEmails(value, seats, holderEmail, { required = false } = {}) {
+  const list = (Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/)).map(normEmail).filter(Boolean);
+  const need = Math.max(0, (Number(seats) || 1) - 1);
+  if (list.length > need) {
+    throw new ApiError(400, need ? `São ${need} vaga(s) além da 1ª, mas foram informados ${list.length} e-mails.` : 'Com uma vaga só não há outros e-mails: apague os e-mails das outras vagas.');
+  }
+  if (required && list.length < need) throw new ApiError(400, `Informe o e-mail de cada uma das outras ${need} vaga(s).`);
+  const holder = normEmail(holderEmail);
+  const seen = new Set();
+  for (const e of list) {
+    if (!EMAIL_RE.test(e) || e.length > 160) throw new ApiError(400, `E-mail inválido: ${e}`);
+    if (e === holder) throw new ApiError(400, `${e} já é o e-mail da 1ª vaga (do titular). Use um e-mail diferente para cada vaga.`);
+    if (seen.has(e)) throw new ApiError(400, `O e-mail ${e} aparece duas vezes. Cada vaga precisa de um e-mail diferente.`);
+    seen.add(e);
+  }
+  return list.length ? list.join(', ') : null;
 }
 
 api.get('/plans', h(() => all(`
@@ -259,18 +292,24 @@ api.get('/subscribers/:id/pix/:order', h(async ({ params }) => {
 }));
 
 api.post('/subscribers', h(async ({ body }) => {
+  await seatEmailsReady();
+  const seats = adminSeats(body);
   const r = await run(`
-    INSERT INTO subscribers (name, email, phone, plan_id, start_date, due_day, status, notes, birth_date, monthly_cents, seats)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, [...(await subscriberValues(body)), await monthlyFor(body), adminSeats(body)]);
+    INSERT INTO subscribers (name, email, phone, plan_id, start_date, due_day, status, notes, birth_date, monthly_cents, seats, seat_emails)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  [...(await subscriberValues(body)), await monthlyFor(body), seats, checkSeatEmails(body.seat_emails, seats, body.email)]);
   return { id: r.rows[0].id };
 }));
 
 api.put('/subscribers/:id', h(async ({ body, params }) => {
   const before = await get(`SELECT s.*, COALESCE(s.monthly_cents, p.price_cents) AS price_cents FROM subscribers s JOIN plans p ON p.id = s.plan_id WHERE s.id = ?`, [Number(params.id)]);
   if (!before) throw new ApiError(404, 'Assinante não encontrado');
+  await seatEmailsReady();
+  const seats = adminSeats(body);
   await run(`
-    UPDATE subscribers SET name = ?, email = ?, phone = ?, plan_id = ?, start_date = ?, due_day = ?, status = ?, notes = ?, birth_date = ?, monthly_cents = ?, seats = ?
-    WHERE id = ?`, [...(await subscriberValues(body)), await monthlyFor(body, before), adminSeats(body), Number(params.id)]);
+    UPDATE subscribers SET name = ?, email = ?, phone = ?, plan_id = ?, start_date = ?, due_day = ?, status = ?, notes = ?, birth_date = ?, monthly_cents = ?, seats = ?, seat_emails = ?
+    WHERE id = ?`, [...(await subscriberValues(body)), await monthlyFor(body, before), seats,
+    checkSeatEmails(body.seat_emails === undefined ? before.seat_emails : body.seat_emails, seats, body.email), Number(params.id)]);
   // Admin mudou o status na mão: um cancelamento agendado antigo deixa de valer
   await run(`UPDATE subscribers SET cancel_at = NULL, cancel_requested_at = NULL, retention_answer = NULL
              WHERE id = ? AND cancel_at IS NOT NULL AND (status <> 'ativo' OR cancel_at <= current_date)`, [Number(params.id)]);
