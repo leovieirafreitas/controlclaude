@@ -65,18 +65,20 @@ export const CATALOG = [
       '👉 {grupo}', '',
       'Qualquer dúvida, é só responder esta mensagem.']) },
   { key: 'wa_boas_vindas', channel: 'whatsapp', group: 'Pagamento confirmado', label: 'Boas-vindas (1º pagamento)', hint: 'Primeiro pagamento por Pix ou cartão avulso.',
-    on: true, vars: ['nome', 'plano', 'valor', 'forma', 'mes', 'dia_vencimento', 'link'], body: w([
+    on: true, vars: ['nome', 'plano', 'valor', 'forma', 'mes', 'dia_vencimento', 'email', 'link'], body: w([
       'Olá, {nome}! 🎉', '',
       'Sua assinatura do *{plano}* está ativa. Seja bem-vindo(a) à Control Claude!', '',
+      '📧 O convite da Anthropic para o Claude vai chegar no seu e-mail *{email}*. É só aceitar e começar a usar.', '',
       '💵 Pagamento de {valor} via {forma} confirmado ({mes}).',
       '📅 Sua mensalidade vence todo dia {dia_vencimento}.', '',
       'Na sua área você vê seus dados e pagamentos, troca o cartão ou cancela quando quiser:',
       '{link}', '',
       'Qualquer dúvida, é só responder esta mensagem.']) },
   { key: 'wa_boas_vindas_auto', channel: 'whatsapp', group: 'Pagamento confirmado', label: 'Boas-vindas (renovação automática)', hint: 'Primeiro pagamento já com renovação automática no cartão.',
-    on: true, vars: ['nome', 'plano', 'valor', 'forma', 'mes', 'dia_vencimento', 'cartao', 'link'], body: w([
+    on: true, vars: ['nome', 'plano', 'valor', 'forma', 'mes', 'dia_vencimento', 'cartao', 'email', 'link'], body: w([
       'Olá, {nome}! 🎉', '',
       'Sua assinatura do *{plano}* está ativa. Seja bem-vindo(a) à Control Claude!', '',
+      '📧 O convite da Anthropic para o Claude vai chegar no seu e-mail *{email}*. É só aceitar e começar a usar.', '',
       '💵 Pagamento de {valor} via {forma} confirmado ({mes}).',
       '🔁 A renovação é automática: todo mês, por volta do dia {dia_vencimento}, cobramos no seu cartão {cartao}. Você não precisa fazer nada.', '',
       'Na sua área você vê seus dados e pagamentos, troca o cartão ou cancela quando quiser:',

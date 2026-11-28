@@ -259,49 +259,6 @@ export async function notifyUnderpaid({ subscriberId, month, paidCents, lastCent
 }
 
 /**
- * Resultado da criação do e-mail institucional (Google Workspace) do assinante.
- * Vai só para o admin: e-mail + senha temporária para repassar ao cliente.
- */
-export async function notifyWorkspace({ ok, subscriberId, email, password, error, group, accounts }) {
-  const s = await subscriberInfo(subscriberId).catch(() => null);
-  if (!s) return;
-  const list = accounts?.length ? accounts : email ? [{ email, password }] : [];
-  // várias vagas: uma linha por conta
-  const accountLines = list.length > 1
-    ? [`*${list.length} contas (uma por vaga):*`, ...list.map((a) => `${a.email}  |  senha: ${a.password}`)]
-    : list.length ? [`*E-mail:* ${list[0].email}`, `*Senha temporária:* ${list[0].password}`] : [];
-  firePush(ok
-    ? { title: list.length > 1 ? `${list.length} e-mails do membro criados` : 'E-mail do membro criado', body: `${list.map((a) => a.email).join(', ')}\n${s.plan_name}`, tag: `workspace-${s.id}`, url: '/admin#subscribers' }
-    : { title: 'Não foi possível criar o e-mail', body: `${s.name}: ${String(error).slice(0, 120)}`, tag: `workspace-${s.id}`, url: '/admin#subscribers' });
-  if (!whatsappConfigured) return;
-  await notifyAdmin(ok
-    ? [
-      '*E-mail do membro criado no Google Workspace*',
-      '',
-      ...contactLines(s),
-      `*Plano:* ${s.plan_name}`,
-      '',
-      ...accountLines,
-      group?.ok ? `*Grupo:* adicionado em ${group.group}` : null,
-      group && !group.ok && !group.skipped ? `*Grupo:* NÃO foi adicionado (${group.error}). Adicione pelo Google Admin.` : null,
-      '',
-      '_No primeiro acesso o Google pede para criar uma senha nova._',
-      'Entrar: https://accounts.google.com',
-      `${nowBR()}`,
-    ].filter((l) => l !== null).join('\n')
-    : [
-      '*Não foi possível criar o e-mail do membro*',
-      '',
-      ...contactLines(s),
-      `*Plano:* ${s.plan_name}`,
-      `*Motivo:* ${error}`,
-      ...(list.length ? ['', `*Criadas antes do erro (${list.length}):*`, ...list.map((a) => `${a.email}  |  senha: ${a.password}`)] : []),
-      '',
-      'Crie pelo painel (Assinantes → Criar e-mail) depois de resolver, ou direto no Google Admin.',
-    ].join('\n'));
-}
-
-/**
  * Entrou na lista de espera: push para o admin e WhatsApp para a pessoa com o link do grupo.
  * Retorna { sent, error } (error explica por que não saiu, para mostrar no painel).
  */

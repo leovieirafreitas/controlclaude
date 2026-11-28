@@ -58,7 +58,6 @@ function render() {
       <td>
         ${s.status === 'aguardando' ? `<button class="btn small primary" data-activate="${s.id}">Ativar</button>` : ''}
         ${s.price_cents > 0 ? `<button class="btn small" data-pix="${s.id}" title="Gerar um Pix da mensalidade para mandar ao cliente">Gerar Pix</button>` : ''}
-        ${!s.workspace_email || s.workspace_email === '(manual)' ? `<button class="btn small" data-ws="${s.id}" title="Criar o e-mail institucional no Google Workspace">Criar e-mail</button>` : ''}
         <button class="btn small" data-edit="${s.id}">Editar</button>
         <button class="btn small danger" data-del="${s.id}">Excluir</button>
       </td>
@@ -105,18 +104,7 @@ export function initSubscribers(onChange) {
   $('#new-sub').addEventListener('click', () => openSubscriber());
 
   $('#sub-rows').addEventListener('click', async (e) => {
-    const { edit, del, activate, pix, ws } = e.target.dataset;
-    if (ws) {
-      const s = subscribers.find((x) => x.id === Number(ws));
-      if (!confirm(`Criar agora o e-mail institucional de ${s.name} no Google Workspace? Usa uma licença do Google. Os dados vão para o seu WhatsApp.`)) return;
-      e.target.disabled = true;
-      e.target.textContent = 'Criando…';
-      try {
-        const r = await api.createWorkspace(s.id);
-        toast(`E-mail criado: ${r.email}. Os dados foram para o seu WhatsApp.`);
-      } catch { /* toast já mostrado */ }
-      return loadSubscribers();
-    }
+    const { edit, del, activate, pix } = e.target.dataset;
     if (pix) return openAdminPix(subscribers.find((x) => x.id === Number(pix)), onChange);
     if (activate) {
       const s = subscribers.find((x) => x.id === Number(activate));

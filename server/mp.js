@@ -5,8 +5,7 @@
 // o servidor só recebe o token.
 import { todayISO } from './time.js';
 import { all, get, run } from './db.js';
-import { notifyPayment, notifyUnderpaid, notifyWorkspace, notifyReactivated, notifyPaymentIssue } from './whatsapp.js';
-import { provisionWorkspace } from './workspace.js';
+import { notifyPayment, notifyUnderpaid, notifyReactivated, notifyPaymentIssue } from './whatsapp.js';
 
 const TOKEN = process.env.MP_ACCESS_TOKEN || '';
 export const MP_PUBLIC_KEY = process.env.MP_PUBLIC_KEY || '';
@@ -89,8 +88,6 @@ export async function activateIfPaid(subId, month, paidNowCents) {
       await run("UPDATE subscribers SET status = 'ativo' WHERE id = ?", [s.id]);
       // estava desativado por falta de pagamento: avisa o admin para liberar o acesso de novo
       if (s.status === 'pausado') notifyReactivated(s.id).catch((e) => console.error('Aviso de reativação:', e.message));
-      // Plano ATIVADO agora pelo pagamento (não é renovação): cria o e-mail institucional, se ainda não tem
-      provisionWorkspace(s.id, notifyWorkspace).catch((e) => console.error('Google Workspace:', e.message));
     }
     return true;
   }
