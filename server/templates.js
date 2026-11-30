@@ -119,7 +119,7 @@ export const CATALOG = [
           : 'Para continuar, pague na sua área do assinante com *cartão de crédito*.', '',
       '👉 Pagar agora: {link}', '',
       'Se já pagou, desconsidere esta mensagem. 😉']) },
-  { key: 'wa_lembrete_hoje', channel: 'whatsapp', group: 'Antes do vencimento', label: 'Vence hoje', hint: 'No dia do vencimento, se o lembrete ainda não tinha saído.',
+  { key: 'wa_lembrete_hoje', channel: 'whatsapp', group: 'Antes do vencimento', label: 'Vence hoje', hint: 'No dia do vencimento, para quem ainda não pagou (mesmo que já tenha recebido o lembrete).',
     on: true, vars: ['nome', 'plano', 'valor', 'vencimento', 'formas_pagamento', 'link'], body: w([
       'Olá, {nome}! 👋', '',
       'Sua mensalidade do *{plano}* ({valor}) vence *hoje* ({vencimento}).', '',

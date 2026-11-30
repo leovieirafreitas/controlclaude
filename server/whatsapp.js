@@ -308,7 +308,7 @@ const unclaim = (kind, subscriberId, ref) =>
  * respostas) não passam pela fila. Configurável na aba WhatsApp do painel (tabela settings).
  */
 export const PACING_DEFAULTS = { on: true, gap_min: 60, gap_max: 180, per_hour: 15, per_day: 60, hour_start: 9, hour_end: 20 };
-const PACED_KINDS = ['aviso_cartao', 'lembrete', 'atraso_cliente', 'retencao', 'checkout_1h', 'checkout_24h'];
+const PACED_KINDS = ['aviso_cartao', 'lembrete', 'lembrete_hoje', 'atraso_cliente', 'retencao', 'checkout_1h', 'checkout_24h'];
 const PACING_KEY = 'whatsapp_pacing';
 
 const clampInt = (v, min, max, dflt) => {
@@ -607,10 +607,13 @@ async function noticesFor(s, month, daysLeft, due) {
     await sendScheduled('aviso_cartao', s.id, month, s.phone, await waText('wa_aviso_cartao', varsFor(s, { vencimento: due })));
   }
 
-  // Cliente: 3 dias antes (ou assim que entrar na janela)
-  if (daysLeft >= 0 && daysLeft <= REMINDER_DAYS && s.phone && CUSTOMER_ON) {
-    await sendScheduled('lembrete', s.id, month, s.phone,
-      await waText(daysLeft === 0 ? 'wa_lembrete_hoje' : 'wa_lembrete', varsFor(s, { vencimento: due, dias: plural(daysLeft) })));
+  // Cliente: lembrete 3 dias antes (ou assim que entrar na janela, se ainda faltar pelo menos 1 dia)
+  if (daysLeft >= 1 && daysLeft <= REMINDER_DAYS && s.phone && CUSTOMER_ON) {
+    await sendScheduled('lembrete', s.id, month, s.phone, await waText('wa_lembrete', varsFor(s, { vencimento: due, dias: plural(daysLeft) })));
+  }
+  // Cliente: no dia do vencimento, se ainda não pagou, recebe "vence hoje" (mesmo que já tenha recebido o lembrete)
+  if (daysLeft === 0 && s.phone && CUSTOMER_ON) {
+    await sendScheduled('lembrete_hoje', s.id, month, s.phone, await waText('wa_lembrete_hoje', varsFor(s, { vencimento: due })));
   }
 
   // Admin: 1 dia antes (ou no próprio dia, se a conferência de véspera não rodou)
