@@ -359,19 +359,24 @@ async function recordAutopayCharge(subId, invoice) {
   if (await get('SELECT 1 AS x FROM payments WHERE mp_payment_id = ?', [String(pay.id)])) return false;
 
   // cobre o primeiro mês ainda não quitado (mesma regra do pagamento avulso)
-  const month = await (await import('./member.js')).billingMonth(sub, sub.price_cents);
+  let month = await (await import('./member.js')).billingMonth(sub, sub.price_cents);
+  const today = todayISO();
+  // o vencimento passa a ser o dia em que o cartão é cobrado
+  const day = Math.min(Number(today.slice(8, 10)), 28);
+  // Mudando o dia, esta cobrança paga o mês que começa HOJE. Ex.: vencia dia 30/11 e o cartão foi cobrado em 01/12:
+  // passa a vencer todo dia 1 e este pagamento é o de dezembro (anotado como novembro, o sistema acharia que
+  // dezembro venceu no mesmo dia, cobraria de novo e desativaria o plano dias depois).
+  if (sub.due_day !== day && month < today.slice(0, 7)) month = today.slice(0, 7);
   const amountCents = Math.round(Number(invoice.transaction_amount || pay.transaction_amount || 0) * 100);
   const ref = invoice.id || pay.id; // logo após a cobrança, a fatura às vezes ainda vem sem número
   const r = await run(`
     INSERT INTO payments (subscriber_id, ref_month, amount_cents, paid_at, method, notes, mp_payment_id)
     VALUES (?, ?, ?, ?, 'credito', ?, ?)
     ON CONFLICT (mp_payment_id) WHERE mp_payment_id IS NOT NULL DO NOTHING`,
-  [sub.id, month, amountCents, todayISO(), `Mercado Pago renovação automática ${ref}`, String(pay.id)]);
+  [sub.id, month, amountCents, today, `Mercado Pago renovação automática ${ref}`, String(pay.id)]);
   if (!r.rowCount) return false;
 
   await activateIfPaid(sub.id, month, amountCents); // foi cobrado: ativa se cobriu o preço do plano
-  // o vencimento passa a ser o dia em que o cartão é cobrado
-  const day = Math.min(Number(todayISO().slice(8, 10)), 28);
   if (sub.due_day !== day) await run('UPDATE subscribers SET due_day = ? WHERE id = ?', [day, sub.id]);
   notifyPayment({ subscriberId: sub.id, month, orderId: `renovação automática ${ref}`, amountCents, method: 'credito', autopay: true })
     .catch((e) => console.error('WhatsApp:', e.message));
