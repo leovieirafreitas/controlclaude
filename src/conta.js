@@ -13,10 +13,15 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const STATUS = { ativo: 'Ativo', aguardando: 'Aguardando pagamento', pausado: 'Desativado', cancelado: 'Cancelado' };
 const METHOD = { pix: 'Pix', credito: 'Cartão de crédito', debito: 'Cartão de débito', cartao: 'Cartão', boleto: 'Boleto', dinheiro: 'Dinheiro', transferencia: 'Transferência' };
 
+// Fuso de onde o cliente está: janela de inscrições e 1º pagamento contam pelo dia DELE (servidor só aceita fusos do Brasil)
+let zone = '';
+try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* navegador antigo: horário do negócio */ }
+const zoneHeader = zone ? { 'X-Time-Zone': zone } : {};
+
 async function call(path, { method = 'GET', body } = {}) {
   const res = await fetch(`/api/member${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: { ...zoneHeader, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
     credentials: 'same-origin',
   });
@@ -61,7 +66,7 @@ async function busy(form, fn) {
 // ------------------------------------------------------------------ suporte (WhatsApp das Configurações do painel)
 
 async function showSupport() {
-  const info = await fetch('/api/public/info').then((r) => r.json()).catch(() => null);
+  const info = await fetch('/api/public/info', { headers: zoneHeader }).then((r) => r.json()).catch(() => null);
   const shown = info?.settings?.whatsapp || '';
   let n = digits(shown);
   if (!n) return;
@@ -89,7 +94,7 @@ const clearPending = () => {
 
 async function showChosenPlan() {
   if (!pendingPlan) return;
-  const info = await fetch('/api/public/info').then((r) => r.json()).catch(() => null);
+  const info = await fetch('/api/public/info', { headers: zoneHeader }).then((r) => r.json()).catch(() => null);
   const plan = info?.plans.find((p) => String(p.id) === String(pendingPlan));
   if (!plan) return clearPending();
   if (plan.sold_out) {

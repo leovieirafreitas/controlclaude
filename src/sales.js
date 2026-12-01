@@ -79,7 +79,10 @@ function applySettings(settings) {
 
 $('#year').textContent = new Date().getFullYear();
 
-const loadInfo = () => fetch('/api/public/info', { cache: 'no-store' })
+// Fuso de onde o cliente está: as inscrições abrem e fecham na meia-noite DELE (servidor só aceita fusos do Brasil)
+let zone = '';
+try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* navegador antigo: horário do negócio */ }
+const loadInfo = () => fetch('/api/public/info', { cache: 'no-store', headers: zone ? { 'X-Time-Zone': zone } : undefined })
   .then((r) => (r.ok ? r.json() : Promise.reject()))
   .then((data) => {
     applySettings(data.settings);

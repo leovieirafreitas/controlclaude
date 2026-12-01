@@ -9,6 +9,7 @@ import { joinWaitlist, waitlistApi } from './waitlist.js';
 import { authProblems, logout, me, requestCode, requireAuth, verifyCode } from './auth.js';
 import { ensureIncomingWebhook, startNoticeScheduler, whatsappConfigured } from './whatsapp.js';
 import { mpConfigured, syncDueAutopays, syncPendingCheckouts, scanPaymentIssues } from './mp.js';
+import { customerClock } from './time.js';
 
 // Rede de segurança: um erro inesperado é registrado no log em vez de derrubar o servidor.
 process.on('unhandledRejection', (err) => console.error('Erro não tratado:', err?.message || err));
@@ -41,6 +42,7 @@ app.use((req, res, next) => {
 });
 
 app.post('/api/public/waitlist', joinWaitlist); // lista de espera (página /espera)
+app.use(['/api/public', '/api/member'], customerClock); // janela de vendas e 1º pagamento no horário de onde o cliente está
 app.use('/api/public', publicApi);
 app.use('/api/member', memberApi);
 app.post('/api/login/code', requestCode);
