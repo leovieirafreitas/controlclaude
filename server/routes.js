@@ -514,7 +514,7 @@ api.get('/dashboard', h(async ({ query }) => {
   // Todas as consultas do painel em paralelo (cada ida ao banco custa ~180 ms)
   const [subs, totals, byMethod, byPlan] = await Promise.all([all(`
     SELECT s.id, s.name, s.email, s.phone, s.due_day, s.status, s.start_date, s.cancel_at, s.retention_answer,
-           s.first_month, to_char(s.start_date, 'YYYY-MM') AS start_month,
+           s.first_month, to_char(s.start_date, 'YYYY-MM') AS start_month, s.seats,
            p.name AS plan_name,
            CASE WHEN s.first_month = ? AND s.first_cents IS NOT NULL THEN s.first_cents ELSE COALESCE(s.monthly_cents, p.price_cents) END AS price_cents,
            COALESCE((SELECT SUM(amount_cents) FROM payments WHERE subscriber_id = s.id AND ref_month = ?), 0) AS paid_cents,
@@ -537,7 +537,7 @@ api.get('/dashboard', h(async ({ query }) => {
       FROM payments pay LEFT JOIN subscribers s ON s.id = pay.subscriber_id
       WHERE ${CASH_MONTH_SQL} = ? GROUP BY pay.method ORDER BY SUM(pay.amount_cents) DESC`, [month]),
     all(`
-      SELECT p.name, p.price_cents, COUNT(s.id) AS subscribers
+      SELECT p.name, p.price_cents, COUNT(s.id) AS subscribers, COALESCE(SUM(s.seats), 0) AS people
       FROM plans p LEFT JOIN subscribers s ON s.plan_id = p.id AND s.status = 'ativo'
       GROUP BY p.id ORDER BY p.price_cents DESC`),
   ]);
@@ -563,7 +563,10 @@ api.get('/dashboard', h(async ({ query }) => {
   return {
     month,
     kpis: {
-      active_subscribers: subs.length,
+      active_subscribers: subs.length, // assinaturas (quem paga)
+      // pessoas = vagas: uma assinatura com 2 vagas são 2 pessoas usando o Claude
+      active_people: subs.reduce((n, s) => n + (Number(s.seats) || 1), 0),
+      multi_seat_count: subs.filter((s) => Number(s.seats) > 1).length,
       expected_cents: expected,
       received_cents: totalOf(month),
       pending_cents: Math.max(expected - coveredReceived, 0),

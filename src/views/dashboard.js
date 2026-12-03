@@ -8,13 +8,16 @@ export async function loadDashboard() {
   data = await api.dashboard($('#dash-month').value);
   const k = data.kpis;
 
+  const subsLabel = `${k.active_subscribers} assinatura${k.active_subscribers === 1 ? '' : 's'}`;
   $('#kpis').innerHTML = [
-    ['Assinantes ativos', k.active_subscribers],
+    // pessoas = vagas (uma assinatura com 2 vagas são 2 pessoas no Claude)
+    ['Pessoas ativas', k.active_people, k.multi_seat_count
+      ? `${subsLabel} · ${k.multi_seat_count} com mais de 1 vaga` : subsLabel],
     ['Previsto no mês', brl(k.expected_cents)],
     ['Recebido no mês', brl(k.received_cents)],
     ['A receber', brl(k.pending_cents), k.pending_new_count
       ? `${k.pending_new_cents === k.pending_cents ? 'tudo' : brl(k.pending_new_cents)} de ${k.pending_new_count} novo${k.pending_new_count > 1 ? 's' : ''} (1ª mensalidade)` : ''],
-    ['Pagaram', `${k.paid_count} / ${k.active_subscribers}`],
+    ['Pagaram', `${k.paid_count} / ${k.active_subscribers}`, 'assinaturas'],
     ['Em atraso', k.overdue_count],
   ].map(([label, value, sub]) => `<div class="kpi"><div class="label">${label}</div><div class="value">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`).join('');
 
@@ -29,7 +32,7 @@ export async function loadDashboard() {
   $('#by-plan').innerHTML = data.by_plan.map((p) => `
     <div class="plan-row">
       <span>${esc(p.name)} <span class="muted">· ${brl(p.price_cents)}</span></span>
-      <strong>${p.subscribers}</strong>
+      <strong>${p.people}${p.people !== p.subscribers ? ` <span class="muted small">(${p.subscribers} assinaturas)</span>` : ''}</strong>
     </div>`).join('') || '<div class="muted">Nenhum plano</div>';
 
   renderMethods();
@@ -60,7 +63,7 @@ function renderRows() {
 
   $('#dash-rows').innerHTML = list.map((s) => `
     <tr>
-      <td><strong>${esc(s.name)}</strong><div class="muted">${esc(s.phone || s.email)}</div></td>
+      <td><strong>${esc(s.name)}</strong>${s.seats > 1 ? ` <span class="badge b-aguardando" title="Esta assinatura cobre ${s.seats} pessoas">${s.seats} vagas</span>` : ''}<div class="muted">${esc(s.phone || s.email)}</div></td>
       <td>${esc(s.plan_name)}</td>
       <td class="num">${brl(s.price_cents)}${s.prorata_cents ? `<div class="muted" title="1º pagamento, pago neste mês">+ ${brl(s.prorata_cents)} 1º pagamento</div>` : ''}</td>
       <td>${String(Math.min(s.due_day, new Date(Number(data.month.slice(0, 4)), Number(data.month.slice(5, 7)), 0).getDate())).padStart(2, '0')}/${month}</td>
