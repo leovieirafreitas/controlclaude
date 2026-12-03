@@ -11,16 +11,30 @@ export async function loadSubscribers() {
   render();
 }
 
-/** E-mail institucional (Google Workspace) do assinante. */
-function workspaceLine(s) {
+/**
+ * E-mails abaixo do contato: o institucional (Google Workspace) e os das outras vagas.
+ * O mesmo e-mail pode estar nos dois campos (ex.: o institucional virou o da 2ª vaga): aparece uma vez só.
+ */
+function emailLines(s) {
+  const seen = new Map(); // e-mail (minúsculo) → { email, titles }
+  const add = (e, title) => {
+    const key = e.trim().toLowerCase();
+    if (!key || key === String(s.email || '').trim().toLowerCase()) return; // o de contato já aparece em cima
+    if (seen.has(key)) seen.get(key).titles.push(title);
+    else seen.set(key, { email: e.trim(), titles: [title] });
+  };
   const w = s.workspace_email;
-  if (w && !w.startsWith('(')) {
-    const err = s.workspace_error ? `<div class="ws-line ws-error" title="${esc(s.workspace_error)}">${esc(s.workspace_error.slice(0, 80))}</div>` : '';
-    return w.split(/,\s*/).map((e) => `<div class="ws-line" title="E-mail institucional (Google Workspace)">${esc(e)}</div>`).join('') + err;
+  if (w && !w.startsWith('(')) w.split(/,\s*/).forEach((e) => add(e, 'E-mail institucional (Google Workspace)'));
+  (s.seat_emails || '').split(/,\s*/).forEach((e) => add(e, 'E-mail de outra vaga'));
+
+  let html = [...seen.values()].map((x) => `<div class="ws-line" title="${esc(x.titles.join(' · '))}">${esc(x.email)}</div>`).join('');
+  if (w === '(criando)') html = '<div class="muted small">Criando e-mail…</div>' + html;
+  if (s.workspace_error && w !== '(criando)') {
+    html += w && !w.startsWith('(')
+      ? `<div class="ws-line ws-error" title="${esc(s.workspace_error)}">${esc(s.workspace_error.slice(0, 80))}</div>`
+      : `<div class="ws-line ws-error" title="${esc(s.workspace_error)}">E-mail não criado: ${esc(s.workspace_error.slice(0, 60))}</div>`;
   }
-  if (w === '(criando)') return '<div class="muted small">Criando e-mail…</div>';
-  if (s.workspace_error) return `<div class="ws-line ws-error" title="${esc(s.workspace_error)}">E-mail não criado: ${esc(s.workspace_error.slice(0, 60))}</div>`;
-  return '';
+  return html;
 }
 
 /** Desativado por falta de pagamento: qual mensalidade ficou em aberto e há quanto tempo. */
@@ -50,7 +64,7 @@ function render() {
   $('#sub-rows').innerHTML = list.map((s) => `
     <tr>
       <td><strong>${esc(s.name)}</strong>${unpaidLine(s)}${s.notes ? `<div class="muted small note-wrap">${esc(s.notes)}</div>` : ''}</td>
-      <td>${esc(s.email)}<div class="muted">${esc(s.phone)}${s.birth_date ? ` · nasc. ${fmtDate(s.birth_date)}` : ''}</div>${workspaceLine(s)}${(s.seat_emails || '').split(/,\s*/).filter(Boolean).map((e) => `<div class="ws-line" title="E-mail de outra vaga">${esc(e)}</div>`).join('')}</td>
+      <td>${esc(s.email)}<div class="muted">${esc(s.phone)}${s.birth_date ? ` · nasc. ${fmtDate(s.birth_date)}` : ''}</div>${emailLines(s)}</td>
       <td>${esc(s.plan_name)}${s.seats > 1 ? ` <span class="badge b-ativo">${s.seats} vagas</span>` : ''} <span class="muted">· ${brl(s.price_cents)}</span>${s.plan_price_cents != null && s.plan_price_cents * (s.seats || 1) !== s.price_cents ? `<div class="muted small" title="Valor travado de quando assinou">preço atual do plano: ${brl(s.plan_price_cents * (s.seats || 1))}</div>` : ''}</td>
       <td>${fmtDate(s.start_date)}</td>
       <td>dia ${s.due_day}</td>
