@@ -434,7 +434,10 @@ memberApi.post('/subscribe', h(async (req) => {
 
   const sub = await subscriptionOf(c.id);
   await assertSalesOpen(sub?.id);
-  if (sub && sub.status === 'ativo' && sub.plan_id !== plan.id) {
+  // Plano ativo só troca pelo suporte. Exceção: quem já pediu o cancelamento (acesso pago até cancel_at)
+  // pode assinar outro plano: o cancelamento é desfeito e a próxima mensalidade já é do plano novo.
+  const switchingAfterCancel = Boolean(sub && sub.status === 'ativo' && sub.cancel_at && sub.plan_id !== plan.id);
+  if (sub && sub.status === 'ativo' && sub.plan_id !== plan.id && !switchingAfterCancel) {
     throw new ApiError(409, 'Você já tem um plano ativo. Para trocar de plano, fale com o suporte.');
   }
   // quantas vagas (só planos com max_seats > 1, ex.: Max até 5). Depois de pago, só o admin muda.
@@ -463,7 +466,19 @@ memberApi.post('/subscribe', h(async (req) => {
     if (sub.mp_preapproval_pending) {
       cancelPreapproval(sub.mp_preapproval_pending).catch((e) => console.error('Mercado Pago (cancelar link antigo):', e.message));
     }
-    await setAutopayAmount(sub, total).catch((e) => console.error('Mercado Pago (valor da renovação):', e.message));
+    if (switchingAfterCancel) {
+      // desfaz o cancelamento agendado; a renovação automática do plano antigo (pausada) é encerrada:
+      // o plano novo é pago em /pay (avulso ou com uma renovação nova, no valor novo)
+      const oldPlan = await get('SELECT name FROM plans WHERE id = ?', [sub.plan_id]);
+      await run(`UPDATE subscribers SET cancel_at = NULL, cancel_requested_at = NULL, retention_answer = NULL,
+                 notes = trim(notes || ' · Trocou do ' || ?::text || ' para o ' || ?::text || ' em ' || ?::text || ' (tinha cancelamento agendado)')
+                 WHERE id = ?`, [oldPlan?.name || 'plano anterior', plan.name, today.split('-').reverse().join('/'), sub.id]);
+      if (sub.mp_preapproval_id && sub.autopay_status !== 'cancelled') {
+        await setAutopayStatus(sub, 'cancelled').catch((e) => console.error('Mercado Pago (encerrar renovação antiga):', e.message));
+      }
+    } else {
+      await setAutopayAmount(sub, total).catch((e) => console.error('Mercado Pago (valor da renovação):', e.message));
+    }
   } else if (sub.status === 'cancelado' || (sub.status === 'aguardando' && !(await get('SELECT 1 AS x FROM payments WHERE subscriber_id = ?', [sub.id])))) {
     // voltou depois de cancelar, ou ainda não tinha pago nada: assina pelo preço atual do plano (e pode mudar as vagas)
     await run('UPDATE subscribers SET monthly_cents = ?, seats = ?, seat_emails = ? WHERE id = ?', [total, seats, seatEmails, sub.id]);

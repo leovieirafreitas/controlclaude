@@ -348,7 +348,8 @@ function render(data) {
     $('#cancel-btn').classList.toggle('hidden', cancelled || scheduled);
     $('#keep-box').classList.toggle('hidden', !scheduled);
     if (scheduled) $('#keep-text').innerHTML = `Você pediu o cancelamento. Seu plano continua ativo até <strong>${fmtDate(sub.cancel_at)}</strong> e depois será encerrado. Mudou de ideia?`;
-    $('#change-btn').classList.toggle('hidden', active);
+    // com cancelamento agendado, pode assinar outro plano no lugar
+    $('#change-btn').classList.toggle('hidden', active && !scheduled);
 
     // renovação automática no cartão
     const ap = sub.autopay;
