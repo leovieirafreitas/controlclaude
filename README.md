@@ -110,8 +110,9 @@ Configure no `.env`: `EVOLUTION_URL`, `EVOLUTION_INSTANCE`, `EVOLUTION_TOKEN` (t
 | 1 dia antes do vencimento, sem pagamento | admin |
 | Dia seguinte ao vencimento sem pagamento | cliente + admin |
 
-Pedido não pago: conferido a cada 10 min, enviado das 8h às 21h. Lembrete e atraso: o servidor confere de hora em hora, só envia das 9h às 20h (`NOTIFY_TIMEZONE`)
-e cada aviso sai uma vez por mês (tabela `notifications_sent`). Mensagens ao cliente só saem se ele
+O servidor confere os avisos a cada 10 minutos, nos minutos redondos (00, 10, 20...), e só envia no horário
+escolhido na aba WhatsApp do painel (padrão: das 9h às 20h, fuso `NOTIFY_TIMEZONE`). Cada aviso sai uma vez por mês
+(tabela `notifications_sent`); se o envio falhar, a nova tentativa fica para dali a cerca de 1 hora. Mensagens ao cliente só saem se ele
 informou WhatsApp; desligue todas com `WHATSAPP_CUSTOMER_MESSAGES=off`.
 
 ## Produção (Easypanel / Docker)

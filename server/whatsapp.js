@@ -422,6 +422,17 @@ let paceChain = Promise.resolve();
 let lastPacedAt = 0;
 let queued = 0;
 
+// Envio que falhou (número sem WhatsApp, instância desconectada): tenta de novo só depois de quase 1 hora, como
+// era quando a conferência rodava de hora em hora. Sem isso, com a conferência a cada 10 min, o mesmo número
+// errado seria tentado 6 vezes por hora (e insistir em número que não existe é o que o WhatsApp pune).
+const RETRY_FAILED_MS = 55 * 60_000;
+const failedAt = new Map(); // "tipo|assinante|referência" → quando falhou
+function markFailed(key) {
+  const now = Date.now();
+  for (const [k, t] of failedAt) if (now - t > 24 * 3600_000) failedAt.delete(k);
+  failedAt.set(key, now);
+}
+
 /** Situação da fila para o painel. */
 export async function pacingStatus() {
   const [config, counts] = await Promise.all([getPacing(), pacedCounts().catch(() => ({ hour: 0, day: 0, last: null }))]);
@@ -431,10 +442,13 @@ export async function pacingStatus() {
 /**
  * Envia um aviso programado para o cliente no máximo uma vez (kind + assinante + referência), respeitando
  * a fila. Se o limite da hora/dia já foi atingido ou estiver fora do horário, não envia agora: o aviso
- * fica para a próxima conferência (de hora em hora / a cada 10 min).
+ * fica para a próxima conferência (a cada 10 min). Se o envio falhar, a nova tentativa fica para dali a ~1 hora.
+ * opts.stillValid: função conferida no instante de enviar, depois da espera na fila; se devolver falso, não envia.
  */
 export async function sendScheduled(kind, subscriberId, ref, phone, text, opts = {}) {
   if (!text) return false; // modelo desligado no painel
+  const key = `${kind}|${subscriberId}|${ref}`;
+  if (Date.now() - (failedAt.get(key) ?? -Infinity) < RETRY_FAILED_MS) return false; // falhou há pouco
   queued++;
   const job = paceChain.then(async () => {
     try {
@@ -450,10 +464,13 @@ export async function sendScheduled(kind, subscriberId, ref, phone, text, opts =
         if (wait > 0) await sleep(wait);
         if (!inWindow(p)) return false;
       }
+      // esperou a vez na fila: o motivo do aviso ainda vale? (ex.: o cliente pagou nesse meio-tempo)
+      if (opts.stillValid && !(await opts.stillValid())) return false;
       if (!(await claim(kind, subscriberId, ref))) return false;
       const ok = await notifyCustomer(phone, text, opts);
       lastPacedAt = Date.now();
-      if (!ok) await unclaim(kind, subscriberId, ref);
+      if (ok) failedAt.delete(key);
+      else { markFailed(key); await unclaim(kind, subscriberId, ref); }
       return ok;
     } finally {
       queued--;
@@ -509,9 +526,35 @@ export async function runDailyNotices() {
       const dueISO = dueDate(month, s.due_day); // dia 30 em fevereiro: último dia do mês
       const daysLeft = daysBetween(today, dueISO);
       const due = fmtDate(dueISO);
-      await noticesFor(s, month, daysLeft, due);
+      if (daysLeft > CARD_NOTICE_DAYS) continue; // ainda longe do vencimento: nenhum aviso a mandar
+      // A lista acima foi lida quando a conferência começou, e a fila anda devagar: na vez deste assinante,
+      // confere de novo se ele continua devendo (pode ter pago enquanto os outros eram avisados).
+      const now = await stillOwes(s.id, month);
+      if (!now) continue;
+      await noticesFor({ ...s, ...now }, month, daysLeft, due);
     }
   }
+}
+
+/**
+ * A mensalidade deste mês continua em aberto, com o assinante ainda ativo? Lê do banco na hora.
+ * Devolve os dados atuais (preço, renovação automática, cartão) ou null se não há mais o que cobrar:
+ * pagou, pagou um mês mais novo, cancelou, foi desativado ou o mês já estava coberto pelo 1º pagamento.
+ * Usado na vez de cada assinante e de novo no instante de enviar, para ninguém receber lembrete, aviso de
+ * atraso ou ter o plano desativado depois de já ter pago.
+ */
+async function stillOwes(subscriberId, month) {
+  const r = await get(`
+    SELECT s.status, s.cancel_at, s.start_date, s.first_month, s.autopay_status, s.card_last4,
+           COALESCE(s.monthly_cents, p.price_cents) AS price_cents,
+           (SELECT COALESCE(SUM(amount_cents), 0) FROM payments WHERE subscriber_id = s.id AND ref_month = ?) AS paid,
+           (SELECT MAX(ref_month) FROM payments WHERE subscriber_id = s.id) AS last_paid_month
+    FROM subscribers s JOIN plans p ON p.id = s.plan_id WHERE s.id = ?`, [month, subscriberId]);
+  if (!r || r.status !== 'ativo' || r.cancel_at) return null;
+  if (!(r.price_cents > 0) || r.paid >= r.price_cents) return null;
+  if (r.last_paid_month && r.last_paid_month > month) return null;
+  if (r.first_month ? r.first_month >= month : String(r.start_date).slice(0, 7) >= month) return null;
+  return { price_cents: r.price_cents, autopay_status: r.autopay_status, card_last4: r.card_last4, last_paid_month: r.last_paid_month };
 }
 
 // ------------------------------------------------------------------ cancelamento agendado
@@ -644,11 +687,19 @@ export async function overdueTold(s, month, text) {
   return Boolean(await get('SELECT 1 AS x FROM notifications_sent WHERE kind = ? AND subscriber_id = ? AND ref = ?', ['atraso_cliente', s.id, month]));
 }
 
-/** Desativa o plano por falta de pagamento. Retorna true se desativou agora. */
-export async function pauseOverdue(s, due) {
+/**
+ * Desativa o plano por falta de pagamento. Retorna true se desativou agora.
+ * Com `month`, só desativa se a mensalidade desse mês continua em aberto no instante da gravação
+ * (o pagamento pode ter entrado segundos antes; depois de desativado, nada o reativaria).
+ */
+export async function pauseOverdue(s, due, month) {
   if (!AUTO_PAUSE) return false;
+  const unpaid = month ? `
+      AND (SELECT COALESCE(SUM(amount_cents), 0) FROM payments WHERE subscriber_id = subscribers.id AND ref_month = ?)
+          < COALESCE(subscribers.monthly_cents, (SELECT price_cents FROM plans WHERE id = subscribers.plan_id))
+      AND NOT EXISTS (SELECT 1 FROM payments WHERE subscriber_id = subscribers.id AND ref_month > ?)` : '';
   const r = await run(`UPDATE subscribers SET status = 'pausado', notes = trim(coalesce(notes, '') || ' · Desativado por falta de pagamento (venceu em ' || ?::text || ')')
-    WHERE id = ? AND status = 'ativo'`, [due, s.id]);
+    WHERE id = ? AND status = 'ativo'${unpaid}`, month ? [due, s.id, month, month] : [due, s.id]);
   if (r.rowCount) console.log(`Plano desativado por falta de pagamento: assinante ${s.id} (venceu em ${due})`);
   return Boolean(r.rowCount);
 }
@@ -657,22 +708,26 @@ async function noticesFor(s, month, daysLeft, due) {
   const value = brl(s.price_cents);
   const plural = (n) => `${n} dia${n > 1 ? 's' : ''}`;
   if (s.autopay_status === 'authorized') return autopayNoticesFor(s, month, daysLeft, due);
+  // conferido no instante de enviar, depois da espera na fila: se ele pagou nesse meio-tempo, o aviso não sai
+  const pending = { stillValid: () => stillOwes(s.id, month) };
 
   // Cliente ainda sem renovação automática (pagava por Pix ou cartão avulso): 5 dias antes do vencimento,
   // avisa que a partir desta mensalidade o pagamento passa a ser automático no cartão de crédito.
   // (só quando o cartão é por assinatura: no cartão avulso não há o que avisar)
   if (CARD_SUB && daysLeft > REMINDER_DAYS && daysLeft <= CARD_NOTICE_DAYS && s.phone && CUSTOMER_ON) {
-    await sendScheduled('aviso_cartao', s.id, month, s.phone, await waText('wa_aviso_cartao', varsFor(s, { vencimento: due })));
+    await sendScheduled('aviso_cartao', s.id, month, s.phone, await waText('wa_aviso_cartao', varsFor(s, { vencimento: due })), pending);
   }
 
   // Cliente: lembrete 3 dias antes (ou assim que entrar na janela, se ainda faltar pelo menos 1 dia)
   if (daysLeft >= 1 && daysLeft <= REMINDER_DAYS && s.phone && CUSTOMER_ON) {
-    await sendScheduled('lembrete', s.id, month, s.phone, await waText('wa_lembrete', varsFor(s, { vencimento: due, dias: plural(daysLeft) })));
+    await sendScheduled('lembrete', s.id, month, s.phone, await waText('wa_lembrete', varsFor(s, { vencimento: due, dias: plural(daysLeft) })), pending);
   }
   // Cliente: no dia do vencimento, se ainda não pagou, recebe "vence hoje" (mesmo que já tenha recebido o lembrete)
   if (daysLeft === 0 && s.phone && CUSTOMER_ON) {
-    await sendScheduled('lembrete_hoje', s.id, month, s.phone, await waText('wa_lembrete_hoje', varsFor(s, { vencimento: due })));
+    await sendScheduled('lembrete_hoje', s.id, month, s.phone, await waText('wa_lembrete_hoje', varsFor(s, { vencimento: due })), pending);
   }
+  // o lembrete acima pode ter esperado alguns minutos na fila: o aviso ao admin ("ainda não pagou") só sai se continua em aberto
+  if (daysLeft >= 0 && daysLeft <= 1 && !(await stillOwes(s.id, month))) return;
 
   // Admin: 1 dia antes (ou no próprio dia, se a conferência de véspera não rodou)
   if (daysLeft >= 0 && daysLeft <= 1 && whatsappConfigured && (await claim('vence_admin', s.id, month))) {
@@ -691,10 +746,11 @@ async function noticesFor(s, month, daysLeft, due) {
   // Atraso: no dia seguinte ao vencimento o cliente é avisado e o plano é desativado
   if (daysLeft < 0) {
     const text = await waText('wa_atraso', varsFor(s, { vencimento: due }));
-    if (s.phone && CUSTOMER_ON) await sendScheduled('atraso_cliente', s.id, month, s.phone, text);
-    // só desativa (e avisa o admin) depois que o aviso saiu para o cliente; se o envio ficou para depois, tenta na próxima hora
+    if (s.phone && CUSTOMER_ON) await sendScheduled('atraso_cliente', s.id, month, s.phone, text, pending);
+    // só desativa (e avisa o admin) depois que o aviso saiu para o cliente; se o envio ficou para depois, tenta na próxima conferência
     if (!(await overdueTold(s, month, text))) return;
-    const paused = await pauseOverdue(s, due);
+    if (!(await stillOwes(s.id, month))) return; // pagou enquanto o aviso saía: não desativa
+    const paused = await pauseOverdue(s, due, month);
     await pushOnce('push_atraso', s.id, month, varsFor(s, { vencimento: due }));
     if (whatsappConfigured && (await claim('atraso_admin', s.id, month))) {
       await notifyAdmin([
@@ -720,17 +776,20 @@ async function noticesFor(s, month, daysLeft, due) {
 async function autopayNoticesFor(s, month, daysLeft, due) {
   const value = brl(s.price_cents);
   const card = s.card_last4 ? ` final *${s.card_last4}*` : '';
+  // conferido no instante de enviar, depois da espera na fila: se a cobrança entrou nesse meio-tempo, o aviso não sai
+  const pending = { stillValid: () => stillOwes(s.id, month) };
 
   if (daysLeft >= 0 && daysLeft <= REMINDER_DAYS && s.phone && CUSTOMER_ON) {
     await sendScheduled('lembrete', s.id, month, s.phone,
-      await waText(daysLeft === 0 ? 'wa_auto_hoje' : 'wa_auto_lembrete', varsFor(s, { vencimento: due })));
+      await waText(daysLeft === 0 ? 'wa_auto_hoje' : 'wa_auto_lembrete', varsFor(s, { vencimento: due })), pending);
   }
 
   if (daysLeft <= -2) {
     const text = await waText('wa_auto_recusada', varsFor(s, { vencimento: due }));
-    if (s.phone && CUSTOMER_ON) await sendScheduled('atraso_cliente', s.id, month, s.phone, text);
+    if (s.phone && CUSTOMER_ON) await sendScheduled('atraso_cliente', s.id, month, s.phone, text, pending);
     if (!(await overdueTold(s, month, text))) return;
-    const paused = await pauseOverdue(s, due);
+    if (!(await stillOwes(s.id, month))) return; // a cobrança entrou enquanto o aviso saía: não desativa
+    const paused = await pauseOverdue(s, due, month);
     await pushOnce('push_atraso', s.id, month, varsFor(s, { vencimento: due }));
     if (whatsappConfigured && (await claim('atraso_admin', s.id, month))) {
       await notifyAdmin([
@@ -797,16 +856,31 @@ export async function runCheckoutReminders() {
   }
 }
 
-/** Liga as rotinas: vencimentos de hora em hora; quem não pagou o 1º pedido a cada 10 min. */
+const CHECK_EVERY_MS = 10 * 60_000;
+// Roda um instante depois do minuto redondo: o timer do Node pode disparar alguns milissegundos antes da hora,
+// e às 8:59:59 o horário de envio do painel ainda não começou (a conferência das 9h seria perdida).
+const CHECK_OFFSET_MS = 2_000;
+
+/**
+ * Liga as rotinas de avisos (vencimentos e quem não pagou o 1º pedido). Conferem 1 minuto depois de o servidor
+ * ligar e, daí em diante, a cada 10 minutos, nos minutos redondos do relógio (00, 10, 20...).
+ * É o que faz valer o que a aba WhatsApp do painel promete:
+ *  - a primeira mensagem do dia sai na hora em que o horário de envio começa (9h no padrão);
+ *  - o que ficou de fora pelo limite por hora volta a sair assim que o limite libera.
+ * Antes era de hora em hora, contada do instante em que o servidor ligou: a primeira mensagem podia sair só
+ * às 9h54 e, com mais avisos no dia do que o limite por hora, o que sobrava esperava quase duas horas.
+ */
 export function startNoticeScheduler() {
   if (!canSend) return;
   // Uma rodada de cada vez: com a fila de intervalos, uma rodada pode levar vários minutos.
   const once = (fn, label) => { let busy = false; return async () => { if (busy) return; busy = true; try { await fn(); } catch (e) { console.error(label, e.message); } finally { busy = false; } }; };
   const daily = once(runDailyNotices, 'Avisos automáticos:');
   const checkout = once(runCheckoutReminders, 'Lembretes de pagamento:');
-  setTimeout(() => { daily(); checkout(); }, 60_000).unref();
-  setInterval(daily, 60 * 60_000).unref();
-  setInterval(checkout, 10 * 60_000).unref();
+  const tick = () => { daily(); checkout(); };
+  setTimeout(tick, 60_000).unref();
+  // reagenda a cada rodada a partir do relógio (não acumula atraso como um setInterval)
+  const next = () => setTimeout(() => { tick(); next(); }, CHECK_EVERY_MS - (Date.now() % CHECK_EVERY_MS) + CHECK_OFFSET_MS).unref();
+  next();
 }
 
 // ------------------------------------------------------------------ conexão da instância (aba WhatsApp do painel)
