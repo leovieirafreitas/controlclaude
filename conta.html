@@ -39,6 +39,7 @@
         <label>Senha
           <span class="pw"><input name="password" type="password" autocomplete="current-password" required><button type="button" class="eye" aria-label="Mostrar senha">Mostrar</button></span>
         </label>
+        <div class="captcha hidden"></div>
         <p class="form-error hidden"></p>
         <button class="btn btn-primary btn-lg btn-block">Entrar</button>
         <button type="button" class="link center-link" data-go="forgot">Esqueci minha senha</button>
@@ -49,6 +50,7 @@
         <h2 id="code-title">Confirme que é você</h2>
         <p class="muted" id="code-hint"></p>
         <label>Código de 6 dígitos<input name="code" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label>
+        <div class="captcha hidden"></div>
         <p class="form-error hidden"></p>
         <button class="btn btn-primary btn-lg btn-block">Entrar</button>
         <button type="button" class="link center-link" id="code-resend">Reenviar código</button>
@@ -70,6 +72,7 @@
         <label>Confirme a senha<input name="password2" type="password" autocomplete="new-password" required></label>
         <label class="hp" aria-hidden="true">Site<input name="website" tabindex="-1" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="accept_terms" value="1" required><span>Li e aceito os <a href="/termos" target="_blank">Termos de uso</a> e a <a href="/privacidade" target="_blank">Política de privacidade</a>.</span></label>
+        <div class="captcha hidden"></div>
         <p class="form-error hidden"></p>
         <button class="btn btn-primary btn-lg btn-block" id="register-btn">Criar conta</button>
         <p class="fine">Seus dados são usados só para gerenciar sua assinatura, conforme a <a href="/privacidade" target="_blank">Política de privacidade</a>.</p>
@@ -81,6 +84,7 @@
         <h2>Recuperar senha</h2>
         <p class="muted">Digite o e-mail da sua conta. Enviaremos um código para o seu e-mail para você criar uma nova senha.</p>
         <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
+        <div class="captcha hidden"></div>
         <p class="form-error hidden"></p>
         <button class="btn btn-primary btn-lg btn-block">Enviar código</button>
         <button type="button" class="link center-link" data-go="login">Voltar para entrar</button>

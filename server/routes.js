@@ -64,7 +64,8 @@ export const h = (fn) => async (req, res) => {
   try {
     res.json(await fn(req, res));
   } catch (err) {
-    if (err.expose) return res.status(err.status).json({ error: err.message });
+    // captcha: true = a verificação de segurança foi recusada (a tela pede outra e tenta de novo), ver captcha.js
+    if (err.expose) return res.status(err.status).json({ error: err.message, ...(err.captcha ? { captcha: true } : {}) });
     console.error(err);
     res.status(500).json({ error: 'Erro interno' });
   }

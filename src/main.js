@@ -13,6 +13,7 @@ import { initPush, loadPushDevice, refreshPush } from './push.js';
 import { initAdminPix } from './views/pix.js';
 import { initTemplates, loadTemplates } from './views/templates.js';
 import { initTheme } from './theme.js';
+import { showCaptcha, hideCaptcha, withCaptcha } from './captcha.js';
 
 initTheme();
 
@@ -62,11 +63,13 @@ function showLogin() {
   $('#code-form').classList.add('hidden');
   $('#login-form').classList.remove('hidden');
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  showCaptcha($('#login-form .captcha')); // captcha do Cloudflare (só aparece se estiver ligado no servidor)
   $('#login-form').email.focus();
 }
 
 function showApp(email) {
   if (email) $('#user-email').textContent = email;
+  hideCaptcha();
   $('#login-screen').classList.add('hidden');
   $('#app').classList.remove('hidden');
   showTab(currentTab);
@@ -123,10 +126,11 @@ function startResendCooldown(seconds = 60) {
   }, 1000);
 }
 
-async function sendCode(email, button) {
+/** onWait(msg): mostra o aviso enquanto o captcha não fica pronto ('' apaga). */
+async function sendCode(email, button, onWait) {
   button.disabled = true;
   try {
-    const { message } = await api.requestCode(email);
+    const { message } = await withCaptcha((captcha) => api.requestCode(email, captcha), onWait);
     loginEmail = email;
     $('#code-hint').textContent = message;
     $('#login-form').classList.add('hidden');
@@ -147,8 +151,9 @@ $('#login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const email = e.target.email.value.trim();
   if (!email) return setError('#login-error', 'Informe seu e-mail.');
-  const r = await sendCode(email, $('#login-send'));
+  const r = await sendCode(email, $('#login-send'), (m) => setError('#login-error', m));
   setError('#login-error', r === true ? '' : r);
+  if (r === true) hideCaptcha(); // a tela agora é a do código
 });
 
 $('#code-form').addEventListener('submit', async (e) => {
@@ -178,7 +183,10 @@ $('#code-form').code.addEventListener('input', (e) => {
 $('#code-back').addEventListener('click', showLogin);
 
 $('#code-resend').addEventListener('click', async () => {
-  const r = await sendCode(loginEmail, $('#code-resend'));
+  // reenviar também passa pelo captcha: ele só aparece aqui se a pessoa precisar clicar
+  showCaptcha($('#code-form .captcha'), { appearance: 'interaction-only' });
+  const r = await sendCode(loginEmail, $('#code-resend'), (m) => setError('#code-error', m));
+  hideCaptcha(); // na tela do código, a verificação só existe durante o reenvio
   if (r !== true) setError('#code-error', r);
 });
 

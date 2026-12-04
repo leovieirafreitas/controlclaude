@@ -1,8 +1,11 @@
 // Página pública da lista de espera (/espera): nome, e-mail e WhatsApp.
 // O servidor manda no WhatsApp da pessoa o link do grupo; se não conseguir, o link aparece aqui mesmo.
+import { showCaptcha, hideCaptcha, withCaptcha } from './captcha.js';
+
 const $ = (s) => document.querySelector(s);
 const form = $('#wait-form');
 const error = form.querySelector('.form-error');
+showCaptcha(form.querySelector('.captcha'));
 
 function showError(msg) {
   error.textContent = msg || '';
@@ -21,13 +24,20 @@ form.addEventListener('submit', async (e) => {
   btn.disabled = true;
   btn.textContent = 'Enviando…';
   try {
-    const res = await fetch('/api/public/waitlist', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(out.error || 'Não foi possível concluir. Tente de novo.');
+    const out = await withCaptcha(async (captcha) => {
+      const res = await fetch('/api/public/waitlist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...data, captcha }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(body.error || 'Não foi possível concluir. Tente de novo.');
+        err.captcha = body.captcha === true; // o servidor recusou a verificação de segurança (ver captcha.js)
+        throw err;
+      }
+      return body;
+    }, showError);
 
     $('#wait-msg').textContent = out.sent
       ? (out.already
@@ -39,6 +49,7 @@ form.addEventListener('submit', async (e) => {
       $('#wait-group').classList.remove('hidden');
     }
     form.classList.add('hidden');
+    hideCaptcha();
     $('#wait-done').classList.remove('hidden');
   } catch (err) {
     showError(err.message || 'Sem conexão. Tente de novo.');

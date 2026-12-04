@@ -64,6 +64,8 @@ server/routes.js      rotas da API e regras de status
 server/auth.js        login por código no e-mail + cookie assinado
 server/mail.js        envio de e-mail (Resend)
 server/public.js      rotas públicas da página de vendas
+server/captcha.js     captcha do Cloudflare (Turnstile): confere no servidor
+src/captcha.js        captcha do Cloudflare (Turnstile): mostra nas telas
 server/db.js          conexão com o Postgres do Supabase
 supabase/schema.sql   tabelas (rode no SQL Editor do Supabase)
 supabase/rls.sql      políticas de segurança (RLS)
@@ -125,3 +127,13 @@ Rotas em produção: `/` página de vendas · `/admin` painel · `/conta` área 
 Quem cancela continua usando até o fim do período pago (`subscribers.cancel_at`) e não recebe mais cobrança.
 Para ler as respostas SIM/NÃO, o servidor configura sozinho o webhook da Evolution (evento MESSAGES_UPSERT)
 quando `APP_URL` começa com `https://` — por isso só funciona no servidor publicado, não no localhost.
+
+### Captcha (Cloudflare Turnstile)
+
+Os formulários públicos (criar conta, entrar, esqueci a senha, lista de espera e login do painel) aceitam o captcha do Cloudflare.
+Ele liga sozinho quando `TURNSTILE_SITE_KEY` e `TURNSTILE_SECRET_KEY` estão definidas (chaves em dash.cloudflare.com → Turnstile →
+Adicionar widget, com o domínio do site e o modo "Gerenciado"). Sem as duas, fica desligado e tudo funciona como antes.
+
+Se o Cloudflare estiver fora do ar, os formulários seguem funcionando (os limites de tentativas continuam valendo). Se a chave
+secreta estiver errada, os formulários também seguem funcionando e o admin é avisado no WhatsApp.
+Para desligar: apague as duas variáveis e implante de novo.

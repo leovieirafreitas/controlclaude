@@ -8,6 +8,7 @@ import { all } from './db.js';
 import { h, getSettings, todayISO, SOLD_OUT_SQL, LICENSES_LEFT_SQL } from './routes.js';
 import { salesWindow, salesClosedMessage } from './prorata.js';
 import { mpConfigured, syncOrderId, syncAutopayNotification, checkPaymentIssue, checkReferenceIssues } from './mp.js';
+import { CAPTCHA_SITE_KEY } from './captcha.js';
 
 export const publicApi = Router();
 
@@ -20,6 +21,9 @@ publicApi.get('/info', h(async () => {
   const w = salesWindow(todayISO(), settings);
   return { settings, plans, online_payment: mpConfigured, sales: { open: w.open, close_day: w.close_day, opens_label: w.opens_label, message: w.open ? '' : salesClosedMessage(w) } };
 }));
+
+// Captcha (Cloudflare Turnstile): chave pública para as telas montarem a verificação. null = captcha desligado.
+publicApi.get('/captcha', (req, res) => res.json({ site_key: CAPTCHA_SITE_KEY || null }));
 
 // Notificações do Mercado Pago (só chegam quando o site está publicado com HTTPS).
 // Configure o webhook no painel do Mercado Pago com o tópico "Order" apontando para /api/public/mp-webhook.

@@ -11,6 +11,7 @@ import { ApiError, h, str } from './routes.js';
 import { EMAIL_RE, normEmail } from './otp.js';
 import { checkName, checkPhone } from './member.js';
 import { notifyWaitlist } from './whatsapp.js';
+import { checkCaptcha } from './captcha.js';
 
 export const DEFAULT_GROUP_URL = 'https://chat.whatsapp.com/G1mvjtnV5KZ9wQk5HS44Jv';
 const GROUP_KEY = 'waitlist_group_url';
@@ -66,6 +67,7 @@ export const joinWaitlist = h(async (req) => {
   await ready();
   const b = req.body || {};
   if (str(b.website)) return { ok: true, sent: true };
+  await checkCaptcha(req); // captcha antes de mandar WhatsApp para o número informado (ver captcha.js)
   if (tooMany(req.ip)) throw new ApiError(429, 'Muitos cadastros seguidos. Aguarde alguns minutos e tente de novo.');
   const name = checkName(b.name);
   if (name.split(' ').length < 2) throw new ApiError(400, 'Informe seu nome completo (nome e sobrenome).');

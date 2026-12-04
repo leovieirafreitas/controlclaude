@@ -11,6 +11,7 @@ import { firstCharge, prorataConfig, dueDate, currentCycle, shiftMonth, salesWin
 import { ApiError, h, str, todayISO, getSettings, SOLD_OUT_SQL, LICENSES_LEFT_SQL, planSoldOut, checkSeats, checkSeatEmails, seatEmailsReady } from './routes.js';
 import { EMAIL_RE, OtpSilentError, checkCode, issueCode, makeSession, normEmail } from './otp.js';
 import { checkPasswordRules, hashPassword, verifyPassword } from './password.js';
+import { checkCaptcha } from './captcha.js';
 import { notifyCancel, notifyKeep, notifySignup, notifyCardRejected, notifyAdmin } from './whatsapp.js';
 import { mpConfigured, MP_PUBLIC_KEY, payWithCard, payWithPix, syncOrderId, syncSubscriber, startAutopay, changeAutopayCard, setAutopayStatus, setAutopayAmount, syncAutopay, createAutopayLink, checkPendingAutopay, cancelPreapproval, cardOrderResult, isRiskReject, createSwitch } from './mp.js';
 
@@ -210,6 +211,7 @@ const mpSafe = (fn) => async (...args) => {
 memberApi.post('/register', h(async (req, res) => {
   const b = req.body || {};
   if (str(b.website)) return { ok: true }; // campo-isca contra robôs
+  await checkCaptcha(req);
   const name = checkName(b.name);
   const email = normEmail(b.email);
   if (!EMAIL_RE.test(email) || email.length > 160) throw new ApiError(400, 'Informe um e-mail válido.');
@@ -261,9 +263,14 @@ memberApi.post('/login', h(async (req, res) => {
   const email = normEmail(req.body?.email);
   const ipKey = `ip:${req.ip}`;
   const emailKey = `email:${email}`;
-  if (tooManyFailures(ipKey, 20) || tooManyFailures(emailKey, 5)) {
-    throw new ApiError(429, 'Muitas tentativas erradas. Aguarde 15 minutos ou use "Esqueci minha senha".');
-  }
+  const blocked = () => {
+    if (tooManyFailures(ipKey, 20) || tooManyFailures(emailKey, 5)) {
+      throw new ApiError(429, 'Muitas tentativas erradas. Aguarde 15 minutos ou use "Esqueci minha senha".');
+    }
+  };
+  blocked();
+  await checkCaptcha(req);
+  blocked(); // de novo: enquanto o captcha era conferido, outras tentativas podem ter entrado
   // Conta a tentativa ANTES de conferir: requisições simultâneas já enxergam umas às outras
   addFailure(ipKey);
   addFailure(emailKey);
@@ -294,6 +301,7 @@ memberApi.post('/logout', (req, res) => {
 
 // Esqueci a senha: 1) pede código  2) código + nova senha
 memberApi.post('/password/forgot', h(async (req, res) => {
+  await checkCaptcha(req);
   const email = normEmail(req.body?.email);
   const c = await customerByEmail(email);
   const message = 'Se este e-mail tiver conta, enviamos um código de 6 dígitos para o seu e-mail. Confira também a caixa de spam.';

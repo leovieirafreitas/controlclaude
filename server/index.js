@@ -10,6 +10,7 @@ import { authProblems, logout, me, requestCode, requireAuth, verifyCode } from '
 import { ensureIncomingWebhook, startNoticeScheduler, whatsappConfigured } from './whatsapp.js';
 import { mpConfigured, syncDueAutopays, syncPendingCheckouts, scanPaymentIssues } from './mp.js';
 import { customerClock } from './time.js';
+import { captchaStatus } from './captcha.js';
 
 // Rede de segurança: um erro inesperado é registrado no log em vez de derrubar o servidor.
 process.on('unhandledRejection', (err) => console.error('Erro não tratado:', err?.message || err));
@@ -80,6 +81,7 @@ const BACKGROUND_JOBS = !/^(off|0|false|nao|não)$/i.test(process.env.BACKGROUND
 app.listen(PORT, HOST, () => {
   if (authProblems.length) console.warn(`AVISO: login do painel desativado (${authProblems.join(', ')}). Configure o arquivo .env.`);
   console.log(`API rodando em http://${HOST}:${PORT}`);
+  captchaStatus().then((s) => console.log(`Captcha (Cloudflare Turnstile): ${s}`));
   if (!BACKGROUND_JOBS) {
     console.log('Rotinas automáticas: DESLIGADAS (BACKGROUND_JOBS=off). Só responde às telas.');
     return;

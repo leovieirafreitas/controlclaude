@@ -1,5 +1,6 @@
 import { enhanceControls } from './controls.js';
 import { methodIcon } from './icons.js';
+import { showCaptcha, hideCaptcha, withCaptcha } from './captcha.js';
 
 enhanceControls(); // calendário com o visual do site
 
@@ -29,6 +30,7 @@ async function call(path, { method = 'GET', body } = {}) {
   if (!res.ok) {
     const err = new Error(data.error || `Erro ${res.status}`);
     err.status = res.status;
+    err.captcha = data.captcha === true; // o servidor recusou a verificação de segurança (ver captcha.js)
     throw err;
   }
   return data;
@@ -37,6 +39,7 @@ async function call(path, { method = 'GET', body } = {}) {
 function show(id) {
   for (const s of ['#loading', '#auth', '#panel']) $(s).classList.toggle('hidden', s !== id);
   $('#logout').classList.toggle('hidden', id !== '#panel');
+  if (id !== '#auth') hideCaptcha();
 }
 
 function formError(form, msg) {
@@ -132,6 +135,8 @@ function goPane(name) {
   for (const f of ['login', 'code', 'register', 'forgot', 'reset']) $(`#${f}-form`).classList.toggle('hidden', f !== name);
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $('.tabs').classList.toggle('hidden', ['forgot', 'reset', 'code'].includes(name));
+  // captcha: fica no formulário que está na tela (na tela do código, só entra se a pessoa pedir "Reenviar código")
+  showCaptcha(['login', 'register', 'forgot'].includes(name) ? $(`#${name}-form .captcha`) : null);
   const first = $(`#${name}-form input:not([type=hidden]):not([disabled])`);
   first?.focus();
 }
@@ -153,7 +158,7 @@ $('#login-form').addEventListener('submit', (e) => {
   if (!email || !f.password.value) return formError(f, 'Informe e-mail e senha.');
   busy(f, async () => {
     try {
-      const r = await call('/login', { method: 'POST', body: { email, password: f.password.value } });
+      const r = await withCaptcha((captcha) => call('/login', { method: 'POST', body: { email, password: f.password.value, captcha } }), (m) => formError(f, m));
       formError(f, '');
       if (r.need_code) {
         // 2ª etapa: guarda e-mail e senha só em memória, para o "Reenviar código"
@@ -200,15 +205,22 @@ $('#code-form').addEventListener('submit', (e) => {
     }
   });
 });
-$('#code-resend').addEventListener('click', async () => {
+$('#code-resend').addEventListener('click', async (e) => {
   const f = $('#code-form');
   if (!loginPending) return goPane('login');
+  const btn = e.currentTarget;
+  btn.disabled = true;
   try {
-    const r = await call('/login', { method: 'POST', body: loginPending });
+    // reenviar também passa pelo captcha: ele só aparece aqui se a pessoa precisar clicar
+    showCaptcha($('.captcha', f), { appearance: 'interaction-only' });
+    const r = await withCaptcha((captcha) => call('/login', { method: 'POST', body: { ...loginPending, captcha } }), (m) => formError(f, m));
     $('#code-hint').textContent = r.message;
     formError(f, '');
   } catch (err) {
     formError(f, err.message);
+  } finally {
+    hideCaptcha(); // na tela do código, a verificação só existe durante o reenvio
+    btn.disabled = false;
   }
 });
 
@@ -228,7 +240,7 @@ $('#register-form').addEventListener('submit', (e) => {
   body.accept_terms = true;
   busy(f, async () => {
     try {
-      const r = await call('/register', { method: 'POST', body });
+      const r = await withCaptcha((captcha) => call('/register', { method: 'POST', body: { ...body, captcha } }), (m) => formError(f, m));
       formError(f, '');
       if (r.need_code) {
         // Conta só vale depois do código: se o e-mail estiver errado, o cliente volta e corrige
@@ -251,7 +263,7 @@ $('#forgot-form').addEventListener('submit', (e) => {
   if (!email) return formError(f, 'Informe seu e-mail.');
   busy(f, async () => {
     try {
-      const { message } = await call('/password/forgot', { method: 'POST', body: { email } });
+      const { message } = await withCaptcha((captcha) => call('/password/forgot', { method: 'POST', body: { email, captcha } }), (m) => formError(f, m));
       resetEmail = email;
       formError(f, '');
       $('#reset-hint').textContent = message;

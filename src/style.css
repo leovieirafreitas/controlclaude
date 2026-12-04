@@ -89,6 +89,11 @@ body {
 .login-hint { margin: -6px 0 2px; font-size: 14px; }
 .code-input { font-size: 26px; letter-spacing: 10px; text-align: center; font-variant-numeric: tabular-nums; }
 .login-links { display: flex; justify-content: space-between; }
+/* captcha do Cloudflare (Turnstile). A caixa normal precisa de 300 px de largura: no celular ela avança um pouco
+   sobre a margem interna do cartão (até 20 px de cada lado). Se nem assim couber, o captcha.js usa a caixa compacta, centralizada. */
+.captcha { margin-inline: max(-20px, min(0px, calc((100% - 300px) / 2))); text-align: center; line-height: 0; }
+/* verificação que só aparece se a pessoa precisar clicar ("Reenviar código"): até lá, não ocupa lugar no formulário */
+.captcha.captcha-quiet { position: absolute; width: 300px; height: 0; margin: 0; overflow: hidden; }
 .link { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; }
 .link:disabled { color: var(--muted); cursor: default; }
 .user-email { margin-left: auto; font-size: 13px; }

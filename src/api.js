@@ -29,6 +29,7 @@ async function request(path, { method = 'GET', body } = {}) {
     if (!path.startsWith('/login') && path !== '/me') toast(message);
     const err = new Error(message);
     err.status = res.status;
+    err.captcha = data.captcha === true; // o servidor recusou a verificação de segurança (ver captcha.js)
     throw err;
   }
   return data;
@@ -36,7 +37,7 @@ async function request(path, { method = 'GET', body } = {}) {
 
 export const api = {
   me: () => request('/me'),
-  requestCode: (email) => request('/login/code', { method: 'POST', body: { email } }),
+  requestCode: (email, captcha) => request('/login/code', { method: 'POST', body: { email, captcha } }),
   verifyCode: (email, code) => request('/login/verify', { method: 'POST', body: { email, code } }),
   logout: () => request('/logout', { method: 'POST' }),
 

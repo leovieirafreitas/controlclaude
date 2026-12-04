@@ -2,6 +2,7 @@
 //   POST /api/login/code   { email }       → envia código se o e-mail estiver em ADMIN_EMAILS
 //   POST /api/login/verify { email, code } → cria a sessão do admin
 import { mailConfigured } from './mail.js';
+import { CaptchaError, checkCaptcha } from './captcha.js';
 import { SECRET, OtpError, OtpSilentError, checkCode, issueCode, makeSession, normEmail, safeEqual } from './otp.js';
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
@@ -36,6 +37,7 @@ export function requireAuth(req, res, next) {
 
 const notConfigured = (res) => res.status(503).json({ error: 'Login por e-mail não configurado no servidor.' });
 const sendError = (res, err) => {
+  if (err instanceof CaptchaError) return res.status(err.status).json({ error: err.message, ...(err.captcha ? { captcha: true } : {}) });
   if (err instanceof OtpError) return res.status(err.status).json({ error: err.message });
   console.error(err);
   res.status(500).json({ error: 'Erro interno' });
@@ -46,6 +48,7 @@ export async function requestCode(req, res) {
   const email = normEmail(req.body?.email);
   const message = 'Se este e-mail tiver acesso ao painel, enviamos um código para ele. Confira também o spam.';
   try {
+    await checkCaptcha(req); // captcha antes de qualquer envio de código (ver captcha.js)
     await issueCode({ scope: 'admin', email, ip: req.ip, allowed: isAdminEmail(email), req, res }); // só por e-mail
     res.json({ ok: true, message });
   } catch (err) {
