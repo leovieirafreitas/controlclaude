@@ -11,9 +11,11 @@ async function loadSettings() {
   if (!s.prorata_on) f.prorata_on.value = 'on';
   if (!s.prorata_day) f.prorata_day.value = 30;
   // cliente novo que paga do dia 4 ao dia 15: vence no dia em que pagou (sem nada salvo, vale ligado)
+  // (a faixa nunca pega os dias 1 a 3: valor salvo fora de 4..28 não vale no servidor, então a tela mostra o padrão)
+  const sameDay = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 4 && n <= 28; };
   if (!s.sameday_on) f.sameday_on.value = 'on';
-  if (!s.sameday_from) f.sameday_from.value = 4;
-  if (!s.sameday_to) f.sameday_to.value = 15;
+  if (!sameDay(s.sameday_from)) f.sameday_from.value = 4;
+  if (!sameDay(s.sameday_to)) f.sameday_to.value = 15;
   // janela de vendas: sem nada salvo, vale ligada do dia 1 ao dia 15
   if (!s.sales_window_on) f.sales_window_on.value = 'on';
   if (!s.sales_open_day) f.sales_open_day.value = 1;
@@ -26,12 +28,12 @@ async function loadSettings() {
  * Faz a mesma conta do servidor (server/prorata.js: firstTerms, firstCharge e salesWindow), num mês de 30 dias.
  */
 function rulesSummary(f) {
-  const num = (el, def, max = 28) => { const n = Number(el.value); return el.value.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= max ? n : def; };
+  const num = (el, def, max = 28, min = 1) => { const n = Number(el.value); return el.value.trim() !== '' && Number.isInteger(n) && n >= min && n <= max ? n : def; };
   const fixedOn = f.prorata_on.value !== 'off';
   const D = num(f.prorata_day, 30, 30);
   const sameOn = f.sameday_on.value !== 'off';
-  const T = num(f.sameday_to, 15);
-  const F = Math.min(num(f.sameday_from, 4), T);
+  const T = num(f.sameday_to, 15, 28, 4); // a faixa nunca pega os dias 1 a 3
+  const F = Math.min(num(f.sameday_from, 4, 28, 4), T);
   const winOn = f.sales_window_on.value !== 'off';
   const C = num(f.sales_close_day, 15);
   const O = Math.min(num(f.sales_open_day, 1), C);
@@ -60,15 +62,25 @@ function rulesSummary(f) {
     else groups.push({ k, from: d, to: d });
   }
   const label = (g) => (g.from === g.to ? `Dia ${g.from}` : g.to === 31 ? `Do dia ${g.from} ao fim do mês` : `Do dia ${g.from} ao dia ${g.to}`);
-  return groups.map((g) => `<strong>${label(g)}:</strong> ${text[g.k]}`);
+  // avisos: dias da regra (1 a 3 no dia fixo; faixa "vence no dia em que pagou") em que a janela deixa o cliente novo de fora
+  const span = (a, b) => (a === b ? `no dia ${a}` : `do dia ${a} ao dia ${b}`);
+  const warnings = [];
+  if (winOn && fixedOn) {
+    if (O > 1) warnings.push(`cliente novo não consegue assinar ${span(1, Math.min(O - 1, 3))}${O > 4 && sameOn && F < O ? ` nem ${span(F, Math.min(O - 1, T))}` : ''} (as inscrições só abrem no dia ${O}).`);
+    if (C < 3 && O <= C) warnings.push(`cliente novo não consegue assinar ${span(C + 1, 3)} (as inscrições fecham no dia ${C}).`);
+    if (sameOn && C < T) warnings.push(`cliente novo não consegue assinar ${span(Math.max(C + 1, F), T)} (as inscrições fecham no dia ${C}).`);
+  }
+  return { lines: groups.map((g) => `<strong>${label(g)}:</strong> ${text[g.k]}`), warnings };
 }
 
 function renderRules() {
   const f = $('#form-settings');
   const box = $('#rules-summary');
   if (!f || !box) return;
+  const { lines, warnings } = rulesSummary(f);
   box.innerHTML = `<p class="pacing-example-title">Como fica para o cliente novo, com o que está preenchido agora</p>
-    <ul>${rulesSummary(f).map((l) => `<li>${l}</li>`).join('')}</ul>
+    <ul>${lines.map((l) => `<li>${l}</li>`).join('')}</ul>
+    ${warnings.map((w) => `<p class="rules-warn"><strong>Atenção:</strong> ${w}</p>`).join('')}
     <p class="muted small rules-foot">Só passa a valer depois de clicar em Salvar. Quem já é assinante não muda.</p>`;
 }
 
@@ -141,6 +153,8 @@ export function initPlans() {
     if (Number(f.sameday_from.value || 4) < 4) {
       return toast('"Vence no dia em que pagou" começa no dia 4 ou depois: do dia 1 ao dia 3 o cliente novo vence no dia fixo.');
     }
+    const { warnings } = rulesSummary(f);
+    if (warnings.length && !confirm(`Atenção: com esses valores, ${warnings.join(' E ')}\n\nSalvar assim mesmo?`)) return;
     try {
       await api.saveSettings(Object.fromEntries(new FormData(e.target)));
       toast('Página de vendas atualizada');

@@ -29,22 +29,26 @@ const MERGE_DAYS = 7; // faltando até 7 dias para o vencimento: cobra junto o m
 export const FULL_PRICE_DAYS = 3;
 
 // Faixa "vence no dia em que pagou": 1º pagamento do dia 4 ao dia 15 = mensalidade cheia, e esse dia vira o vencimento.
+// A faixa nunca pega os dias 1 a 3: neles vale sempre o dia fixo (regra do Leonardo: "do dia 1 ao dia 3, vence dia 30").
+// Valor salvo fora de 4..28 (ex.: faixa digitada como "1 a 3") é ignorado e vale o padrão.
 export const SAMEDAY_FROM_DEFAULT = 4;
 export const SAMEDAY_TO_DEFAULT = 15;
+export const SAMEDAY_MIN_DAY = FULL_PRICE_DAYS + 1;
 
 const isOff = (v) => /^(off|0|false|nao|não)$/i.test(String(v || 'on').trim());
-const day28 = (v, def) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 28 ? n : def; };
+const dayBetween = (v, def, min = 1, max = 28) => { const n = Number(v); return Number.isInteger(n) && n >= min && n <= max ? n : def; };
+const day28 = (v, def) => dayBetween(v, def);
 const CONFIG_KEYS = ['prorata_on', 'prorata_day', 'sameday_on', 'sameday_from', 'sameday_to'];
 
 /** Regras do 1º pagamento a partir dos valores salvos: { on, day, sameday: { on, from, to } } */
 export function prorataFrom(settings = {}) {
   const d = Number(settings.prorata_day);
-  const to = day28(settings.sameday_to, SAMEDAY_TO_DEFAULT);
+  const to = dayBetween(settings.sameday_to, SAMEDAY_TO_DEFAULT, SAMEDAY_MIN_DAY);
   return {
     on: !isOff(settings.prorata_on),
     day: Number.isInteger(d) && d >= 1 && d <= MAX_DUE_DAY ? d : PRORATA_DEFAULT_DAY,
     // começo depois do fim: a faixa vira só o dia do fim
-    sameday: { on: !isOff(settings.sameday_on), from: Math.min(day28(settings.sameday_from, SAMEDAY_FROM_DEFAULT), to), to },
+    sameday: { on: !isOff(settings.sameday_on), from: Math.min(dayBetween(settings.sameday_from, SAMEDAY_FROM_DEFAULT, SAMEDAY_MIN_DAY), to), to },
   };
 }
 
@@ -203,26 +207,37 @@ export const salesClosedMessage = (w) => `As inscrições estão fechadas no mom
 
 // ------------------------------------------------------------------ predefinição de dez/2026
 //
-// Pedido do Leonardo (04/12/2026): do dia 4 ao dia 15 o vencimento é o dia do pagamento, e isso "só até o dia 15".
-// No painel dele as inscrições fechavam no dia 10; para a regra valer até o dia 15, o fechamento passa para o dia 15.
-// Roda UMA vez só (a chave rules_preset marca que já foi feito): depois disso vale o que for salvo no painel.
-// Quem já estava com o fechamento no dia 15 ou depois não é alterado.
-export const RULES_PRESET = '2026-12-vence-no-dia-do-pagamento';
+// Regra ditada pelo Leonardo (04/12/2026): do dia 1 ao dia 3 o cliente novo vence no dia 30; do dia 4 ao dia 15 vence
+// no dia em que pagou; depois do dia 15 não entra cliente novo.
+// Ao iniciar, o servidor grava essa regra no painel UMA vez por versão (a chave rules_preset guarda a versão já
+// aplicada). Depois disso vale o que for salvo no painel.
+//   1ª versão: só passava o fechamento das inscrições do dia 10 para o dia 15.
+//   2ª versão (esta): grava a regra inteira, porque os campos foram salvos trocados no painel (faixa "1 a 3" e
+//   inscrições abrindo no dia 4), o que deixava o dia 1 ao 3 fechado e o dia 4 ao 15 no proporcional.
+export const RULES_PRESET = '2026-12-04b-regra-inteira';
+export const RULES_PRESET_VALUES = {
+  prorata_on: 'on', prorata_day: String(PRORATA_DEFAULT_DAY),
+  sameday_on: 'on', sameday_from: String(SAMEDAY_FROM_DEFAULT), sameday_to: String(SAMEDAY_TO_DEFAULT),
+  sales_window_on: 'on', sales_open_day: String(SALES_OPEN_DEFAULT), sales_close_day: String(SALES_CLOSE_DEFAULT),
+};
 
-/** Devolve { applied, changed }: applied = rodou agora (1ª vez) · changed = o dia de fechamento foi alterado. */
+/** Devolve { applied, changed }: applied = rodou agora (1ª vez desta versão) · changed = chaves que mudaram de valor. */
 export async function presetSameDayRules() {
-  // um comando só (o marcador e a mudança entram juntos ou não entram)
+  const entries = Object.entries(RULES_PRESET_VALUES);
+  // um comando só (o marcador e as mudanças entram juntos ou não entram)
   const r = await run(`
     WITH mark AS (
       INSERT INTO settings (key, value) VALUES ('rules_preset', ?::text)
-      ON CONFLICT (key) DO NOTHING RETURNING key
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value IS DISTINCT FROM excluded.value
+      RETURNING key
     ), upd AS (
-      INSERT INTO settings (key, value) SELECT 'sales_close_day', ?::text FROM mark
-      ON CONFLICT (key) DO UPDATE SET value = excluded.value
-        WHERE CASE WHEN settings.value ~ '^[0-9]{1,3}$' THEN settings.value::int < excluded.value::int ELSE true END
-      RETURNING value
+      INSERT INTO settings (key, value)
+      SELECT w.key, w.value FROM (VALUES ${entries.map(() => '(?::text, ?::text)').join(', ')}) AS w(key, value), mark
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value IS DISTINCT FROM excluded.value
+      RETURNING key
     )
-    SELECT (SELECT count(*) FROM mark) AS marked, (SELECT count(*) FROM upd) AS changed`, [RULES_PRESET, String(SALES_CLOSE_DEFAULT)]);
+    SELECT (SELECT count(*) FROM mark) AS marked, (SELECT string_agg(key, ',' ORDER BY key) FROM upd) AS changed`,
+  [RULES_PRESET, ...entries.flat()]);
   const row = r.rows[0] || {};
-  return { applied: Number(row.marked) > 0, changed: Number(row.changed) > 0 };
+  return { applied: Number(row.marked) > 0, changed: row.changed ? String(row.changed).split(',') : [] };
 }

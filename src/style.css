@@ -428,6 +428,7 @@ label.check input { width: auto; }
 .pacing-example-title { font-weight: 600; margin-bottom: 6px !important; }
 .rules-summary:empty { display: none; }
 .rules-summary .rules-foot { margin-top: 8px; }
+.rules-summary .rules-warn { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); }
 .pacing-example ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 .pacing-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .pacing-foot p { margin: 0; }

@@ -87,9 +87,9 @@ app.listen(PORT, HOST, () => {
     console.log('Rotinas automáticas: DESLIGADAS (BACKGROUND_JOBS=off). Só responde às telas.');
     return;
   }
-  // Regra de dez/2026 ("vence no dia em que pagou", do dia 4 ao dia 15): deixa o painel já configurado, uma vez só
+  // Regra de dez/2026 (dia 1 a 3 vence no dia 30; dia 4 a 15 vence no dia em que pagou): grava no painel, uma vez por versão
   presetSameDayRules()
-    .then((r) => { if (r.applied) console.log(`Regra "vence no dia em que pagou": painel predefinido${r.changed ? ' (as inscrições passam a fechar no dia 15)' : ''}.`); })
+    .then((r) => { if (r.applied) console.log(`Regra de vencimento do cliente novo: painel predefinido${r.changed.length ? ` (corrigido: ${r.changed.join(', ')})` : ' (já estava certo)'}.`); })
     .catch((e) => console.error('Predefinição da regra de vencimento:', e.message));
   startNoticeScheduler();
   // Em produção (APP_URL com https), a Evolution passa a avisar as mensagens recebidas (respostas SIM/NÃO)

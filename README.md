@@ -97,6 +97,9 @@ Regra em `server/prorata.js`, configurada no painel em **Planos → Página de v
 
 - A faixa "vence no dia em que pagou" fica em `settings`: `sameday_on` (padrão `on`), `sameday_from` (padrão 4) e
   `sameday_to` (padrão 15). Desligada, quem paga depois do dia 3 volta a pagar proporcional até o dia fixo.
+- A faixa nunca pega os dias 1 a 3 (neles vale sempre o dia fixo): valor salvo fora de 4 a 28 é ignorado e vale o padrão.
+- Ao iniciar, o servidor grava a regra da tabela acima no painel uma vez por versão (`rules_preset` em `settings`,
+  função `presetSameDayRules`). Depois disso vale o que for salvo no painel.
 - Vale o dia em que o pagamento entra: um Pix gerado no dia 3 e pago no dia 4 passa a vencer todo dia 4.
 - Só muda o 1º pagamento de quem nunca pagou. Quem já é assinante continua com o vencimento que tem.
 - Com a janela de vendas desligada (ou fechando depois do dia 15), quem paga fora das duas faixas segue a regra
