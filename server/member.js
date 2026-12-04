@@ -7,12 +7,12 @@
 // Esqueci a senha: código por e-mail (Resend) + nova senha.
 import { Router } from 'express';
 import { all, get, run } from './db.js';
-import { firstCharge, prorataConfig, dueDate, currentCycle, shiftMonth, salesWindowToday, salesClosedMessage } from './prorata.js';
+import { firstCharge, prorataConfig, dueDate, currentCycle, shiftMonth, salesWindowToday, salesClosedMessage, MAX_DUE_DAY } from './prorata.js';
 import { ApiError, h, str, todayISO, getSettings, SOLD_OUT_SQL, LICENSES_LEFT_SQL, planSoldOut, checkSeats, checkSeatEmails, seatEmailsReady } from './routes.js';
 import { EMAIL_RE, OtpSilentError, checkCode, issueCode, makeSession, normEmail } from './otp.js';
 import { checkPasswordRules, hashPassword, verifyPassword } from './password.js';
 import { notifyCancel, notifyKeep, notifySignup, notifyCardRejected, notifyAdmin } from './whatsapp.js';
-import { mpConfigured, MP_PUBLIC_KEY, payWithCard, payWithPix, syncOrderId, syncSubscriber, startAutopay, changeAutopayCard, setAutopayStatus, setAutopayAmount, syncAutopay, createAutopayLink, checkPendingAutopay, cancelPreapproval, cardOrderResult, isRiskReject } from './mp.js';
+import { mpConfigured, MP_PUBLIC_KEY, payWithCard, payWithPix, syncOrderId, syncSubscriber, startAutopay, changeAutopayCard, setAutopayStatus, setAutopayAmount, syncAutopay, createAutopayLink, checkPendingAutopay, cancelPreapproval, cardOrderResult, isRiskReject, createSwitch } from './mp.js';
 
 // Assinaturas nesses status já ocupam uma licença do plano: podem pagar mesmo com o plano esgotado.
 const HOLDS_LICENSE = ['ativo', 'pausado'];
@@ -20,7 +20,7 @@ const SOLD_OUT_MSG = 'Este plano está esgotado no momento. Escolha outro plano 
 
 export const memberApi = Router();
 // Versão dos Termos de uso / Política de privacidade (mude junto com a data nas páginas termos.html e privacidade.html)
-const TERMS_VERSION = '2026-12-01';
+const TERMS_VERSION = '2026-12-04';
 // O cliente paga só com cartão de crédito, em assinatura (renovação automática).
 // Pix pelo próprio cliente fica desligado; quem não conseguir pagar recebe um Pix gerado pelo admin no painel.
 // Pix na área do assinante: ligado por padrão (o cartão às vezes é recusado pelo antifraude). PIX_ENABLED=off desliga.
@@ -426,6 +426,33 @@ memberApi.put('/me', h(async (req) => {
 
 // ------------------------------------------------------------------ assinatura
 
+/**
+ * Troca de plano de quem está com o plano ATIVO (com ou sem cancelamento agendado). Regra:
+ *  - o cliente paga o valor CHEIO do plano novo, sem desconto pelos dias que faltavam do plano atual;
+ *  - o plano só muda quando esse pagamento é aprovado (recordOrder, em mp.js);
+ *  - o pagamento vale 1 mês a partir do dia em que entra, e esse dia passa a ser o vencimento.
+ * Aqui só se confere o pedido (vagas, e-mails, disponibilidade) e se calcula a cobrança; nada é gravado.
+ * Devolve { plan_id, plan_name, seats, seat_emails, cents, month, due_day, next_due }.
+ */
+async function switchQuote(plan, body, c) {
+  const seats = checkSeats(body?.seats, plan.max_seats);
+  if (await planSoldOut(plan.id, seats)) {
+    throw new ApiError(409, seats > 1 ? `Não há ${seats} vagas livres no ${plan.name} agora. Escolha menos vagas ou fale com o suporte.` : SOLD_OUT_MSG);
+  }
+  await seatEmailsReady();
+  const seatEmails = checkSeatEmails(body?.seat_emails, seats, c.email, { required: true });
+  const today = todayISO();
+  const month = today.slice(0, 7);
+  const dueDay = Math.min(Number(today.slice(8, 10)), MAX_DUE_DAY); // dia 31: vale o dia 30 (em fevereiro, o último dia)
+  return {
+    plan_id: plan.id, plan_name: plan.name, seats, seat_emails: seatEmails, cents: plan.price_cents * seats,
+    month, due_day: dueDay, next_due: dueDate(shiftMonth(month, 1), dueDay),
+  };
+}
+
+/** O cliente está com o plano ativo e escolheu OUTRO plano? (é uma troca de plano paga) */
+const isSwitch = (sub, plan) => Boolean(sub && sub.status === 'ativo' && sub.plan_id !== plan.id);
+
 /** Escolhe um plano: cria a assinatura (ou troca o plano se ainda não estiver ativa). O pagamento vem depois, em /pay. */
 memberApi.post('/subscribe', h(async (req) => {
   const c = await currentCustomer(req);
@@ -433,13 +460,28 @@ memberApi.post('/subscribe', h(async (req) => {
   if (!plan) throw new ApiError(400, 'Plano indisponível. Escolha outro plano.');
 
   const sub = await subscriptionOf(c.id);
-  await assertSalesOpen(sub?.id);
-  // Plano ativo só troca pelo suporte. Exceção: quem já pediu o cancelamento (acesso pago até cancel_at)
-  // pode assinar outro plano: o cancelamento é desfeito e a próxima mensalidade já é do plano novo.
-  const switchingAfterCancel = Boolean(sub && sub.status === 'ativo' && sub.cancel_at && sub.plan_id !== plan.id);
-  if (sub && sub.status === 'ativo' && sub.plan_id !== plan.id && !switchingAfterCancel) {
-    throw new ApiError(409, 'Você já tem um plano ativo. Para trocar de plano, fale com o suporte.');
+  // Plano ativo → outro plano: é uma troca paga. Nada muda agora: a tela recebe o resumo da troca e abre o pagamento
+  // do valor cheio do plano novo; o plano só troca quando o pagamento é aprovado.
+  // (A janela de vendas é para quem está entrando: quem já está com o plano ativo troca em qualquer dia do mês.)
+  if (isSwitch(sub, plan)) {
+    if (!mpConfigured) throw new ApiError(409, 'Para trocar de plano, fale com o suporte.');
+    const [q, lostUntil, current] = await Promise.all([
+      switchQuote(plan, req.body, c),
+      sub.cancel_at ? String(sub.cancel_at).slice(0, 10) : paidAccessUntil(sub),
+      get('SELECT name FROM plans WHERE id = ?', [sub.plan_id]),
+    ]);
+    return {
+      ...(await memberView(c)),
+      switch: {
+        plan: { id: plan.id, name: plan.name, price_cents: plan.price_cents },
+        seats: q.seats, seat_emails: q.seat_emails ? q.seat_emails.split(/,\s*/).filter(Boolean) : [],
+        amount_cents: q.cents, due_day: q.due_day, next_due: q.next_due,
+        // plano atual: os dias que faltam dele (até lost_until) não viram desconto
+        from: { name: current?.name || '', lost_until: lostUntil, autopay: Boolean(sub.mp_preapproval_id && sub.autopay_status === 'authorized'), cancel_scheduled: Boolean(sub.cancel_at) },
+      },
+    };
   }
+  await assertSalesOpen(sub?.id);
   // quantas vagas (só planos com max_seats > 1, ex.: Max até 5). Depois de pago, só o admin muda.
   let seats = checkSeats(req.body?.seats, plan.max_seats);
   const holdsLicense = sub && sub.plan_id === plan.id && HOLDS_LICENSE.includes(sub.status);
@@ -461,24 +503,13 @@ memberApi.post('/subscribe', h(async (req) => {
     [c.id, c.name, c.email, c.phone, c.birth_date, plan.id, today, Math.min(Number(today.slice(8, 10)), 28), total, seats, seatEmails]);
     subId = ins.rows[0].id;
   } else if (sub.plan_id !== plan.id) {
+    // (plano ativo não chega aqui: a troca dele é paga, ver isSwitch acima)
     await run("UPDATE subscribers SET plan_id = ?, monthly_cents = ?, seats = ?, seat_emails = ?, status = CASE WHEN status = 'cancelado' THEN 'aguardando' ELSE status END, mp_preapproval_pending = NULL WHERE id = ?", [plan.id, total, seats, seatEmails, sub.id]);
     // Link de assinatura gerado para o plano anterior deixa de valer (o valor era outro)
     if (sub.mp_preapproval_pending) {
       cancelPreapproval(sub.mp_preapproval_pending).catch((e) => console.error('Mercado Pago (cancelar link antigo):', e.message));
     }
-    if (switchingAfterCancel) {
-      // desfaz o cancelamento agendado; a renovação automática do plano antigo (pausada) é encerrada:
-      // o plano novo é pago em /pay (avulso ou com uma renovação nova, no valor novo)
-      const oldPlan = await get('SELECT name FROM plans WHERE id = ?', [sub.plan_id]);
-      await run(`UPDATE subscribers SET cancel_at = NULL, cancel_requested_at = NULL, retention_answer = NULL,
-                 notes = trim(notes || ' · Trocou do ' || ?::text || ' para o ' || ?::text || ' em ' || ?::text || ' (tinha cancelamento agendado)')
-                 WHERE id = ?`, [oldPlan?.name || 'plano anterior', plan.name, today.split('-').reverse().join('/'), sub.id]);
-      if (sub.mp_preapproval_id && sub.autopay_status !== 'cancelled') {
-        await setAutopayStatus(sub, 'cancelled').catch((e) => console.error('Mercado Pago (encerrar renovação antiga):', e.message));
-      }
-    } else {
-      await setAutopayAmount(sub, total).catch((e) => console.error('Mercado Pago (valor da renovação):', e.message));
-    }
+    await setAutopayAmount(sub, total).catch((e) => console.error('Mercado Pago (valor da renovação):', e.message));
   } else if (sub.status === 'cancelado' || (sub.status === 'aguardando' && !(await get('SELECT 1 AS x FROM payments WHERE subscriber_id = ?', [sub.id])))) {
     // voltou depois de cancelar, ou ainda não tinha pago nada: assina pelo preço atual do plano (e pode mudar as vagas)
     await run('UPDATE subscribers SET monthly_cents = ?, seats = ?, seat_emails = ? WHERE id = ?', [total, seats, seatEmails, sub.id]);
@@ -516,20 +547,34 @@ memberApi.post('/pay', h(mpSafe(async (req) => {
   if (req.body?.method === 'pix' && !PIX_ENABLED) throw new ApiError(400, 'O pagamento é só por cartão de crédito, com renovação automática.');
   const c = await currentCustomer(req);
   const sub = await requireSubscription(c);
-  await assertSalesOpen(sub.id);
+  // (troca de plano de quem está ativo não depende da janela de vendas; se o pedido de troca não valer, é recusado logo abaixo)
+  if (req.body?.switch == null) await assertSalesOpen(sub.id);
   // Limite de tentativas de pagamento por cliente (cada uma cria um pedido no Mercado Pago)
   const tries = await get(`SELECT COUNT(*) FILTER (WHERE created_at > now() - interval '1 hour') AS h, COUNT(*) AS d
     FROM checkouts WHERE subscriber_id = ? AND created_at > now() - interval '1 day'`, [sub.id]);
   if (Number(tries.h) >= 8 || Number(tries.d) >= 25) throw new ApiError(429, 'Muitas tentativas de pagamento. Aguarde um pouco ou fale com a gente no WhatsApp.');
-  const plan = pricedPlan(await get('SELECT * FROM plans WHERE id = ?', [sub.plan_id]), sub);
-  if (!plan.active && sub.status !== 'ativo') throw new ApiError(400, 'Este plano não está mais disponível. Escolha outro plano.');
-  if (!HOLDS_LICENSE.includes(sub.status) && await planSoldOut(plan.id, sub.seats)) throw new ApiError(409, SOLD_OUT_MSG);
+  // Troca de plano (plano ativo → outro plano, escolhido em /subscribe): cobra o valor CHEIO do plano novo.
+  // O plano só muda quando este pagamento for aprovado; até lá nada é alterado na assinatura.
+  let sw = null;
+  if (req.body?.switch != null) {
+    const target = await get('SELECT * FROM plans WHERE id = ? AND active', [Number(req.body.switch?.plan_id) || 0]);
+    if (!target) throw new ApiError(400, 'Plano indisponível. Escolha outro plano.');
+    if (!isSwitch(sub, target)) throw new ApiError(409, 'Não foi possível continuar com a troca de plano. Atualize a página e escolha o plano de novo.');
+    sw = { ...(await switchQuote(target, req.body.switch, c)), plan: target };
+  }
+  const plan = sw ? sw.plan : pricedPlan(await get('SELECT * FROM plans WHERE id = ?', [sub.plan_id]), sub);
+  if (!sw) {
+    if (!plan.active && sub.status !== 'ativo') throw new ApiError(400, 'Este plano não está mais disponível. Escolha outro plano.');
+    if (!HOLDS_LICENSE.includes(sub.status) && await planSoldOut(plan.id, sub.seats)) throw new ApiError(409, SOLD_OUT_MSG);
+  }
   // Pix: paga a mensalidade em aberto (sem renovação automática; o cliente paga mês a mês)
-  // mês e valor desta cobrança (1º pagamento de cliente novo: proporcional)
-  const charge = await chargeFor(sub, plan.price_cents);
+  // mês e valor desta cobrança (1º pagamento de cliente novo: proporcional; troca de plano: valor cheio do plano novo)
+  const charge = sw ? { month: sw.month, cents: sw.cents, first: false } : await chargeFor(sub, plan.price_cents);
   const chargePlan = { ...plan, price_cents: charge.cents };
+  // troca: guarda o plano escolhido logo antes de criar o pedido (o número vai na referência do pedido no Mercado Pago)
+  const switchId = () => (sw ? createSwitch(sub, charge.month, sw) : null);
   if (req.body?.method === 'pix') {
-    return { pix: await payWithPix({ ...sub, email: c.email }, chargePlan, charge.month), amount_cents: charge.cents };
+    return { pix: await payWithPix({ ...sub, email: c.email }, chargePlan, charge.month, await switchId()), amount_cents: charge.cents };
   }
   if (!CARD_ENABLED) throw new ApiError(400, 'O pagamento é por Pix. Abra o pagamento de novo e gere o código Pix.');
   const card = req.body?.card || {};
@@ -551,8 +596,9 @@ memberApi.post('/pay', h(mpSafe(async (req) => {
   }
 
   // O cliente escolhe: avulso (mode 'once') ou renovação automática. O 1º pagamento proporcional é sempre avulso
-  // (a assinatura do Mercado Pago cobraria o mês cheio).
-  const once = req.body?.mode === 'once' || !CARD_SUBSCRIPTION || charge.first;
+  // (a assinatura do Mercado Pago cobraria o mês cheio). A troca de plano também: é o pedido avulso que carrega a troca;
+  // a renovação automática do plano antigo é encerrada quando a troca vale, e o cliente liga outra na mensalidade seguinte.
+  const once = req.body?.mode === 'once' || !CARD_SUBSCRIPTION || charge.first || Boolean(sw);
   // Antifraude recusou há pouco: tentar de novo em seguida piora (o Mercado Pago bloqueia as próximas tentativas)
   if (sub.autopay_failed_at) {
     const left = CARD_COOLDOWN_MS - (Date.now() - new Date(sub.autopay_failed_at).getTime());
@@ -561,12 +607,12 @@ memberApi.post('/pay', h(mpSafe(async (req) => {
   const who = holder ? ` (titular: ${holder.name})` : '';
   let result;
   if (once) {
-    if (sub.mp_preapproval_id && sub.autopay_status === 'authorized') throw new ApiError(400, 'Você já tem renovação automática ativa.');
+    if (!sw && sub.mp_preapproval_id && sub.autopay_status === 'authorized') throw new ApiError(400, 'Você já tem renovação automática ativa.');
     // histórico do comprador no site (recomendação do Mercado Pago para plataformas online)
     const hist = await get('SELECT COUNT(*) AS n, MAX(paid_at) AS last FROM payments WHERE subscriber_id = ?', [sub.id]);
     const history = { registered_at: c.created_at, first: Number(hist?.n || 0) === 0, last_purchase: hist?.last || null };
-    result = await payWithCard({ ...sub, email: c.email }, chargePlan, charge.month, card, deviceId, holder, history);
-    if (result.status === 'rejected') notifyCardRejected(sub.id, { once: true, message: result.message + who });
+    result = await payWithCard({ ...sub, email: c.email }, chargePlan, charge.month, card, deviceId, holder, history, await switchId());
+    if (result.status === 'rejected') notifyCardRejected(sub.id, { once: true, message: result.message + who + (sw ? ` · tentava trocar para o ${sw.plan_name}` : '') });
   } else {
     result = await startAutopay({ ...sub, email: c.email }, plan, card, deviceId);
     if (result.status === 'rejected') notifyCardRejected(sub.id, { once: false, message: (result.reason || result.message) + who });

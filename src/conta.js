@@ -284,6 +284,13 @@ $('#reset-form').addEventListener('submit', (e) => {
 // ------------------------------------------------------------------ painel
 
 let state = null;
+// Troca de plano em andamento (plano ativo → outro plano): resumo devolvido por /subscribe enquanto o pagamento da troca
+// está aberto. Regra: paga o valor cheio do plano novo; vale 1 mês a partir do pagamento; o dia do pagamento vira o vencimento.
+let switching = null;
+/** Quanto se paga agora (centavos): a troca de plano em andamento, ou a mensalidade em cobrança. */
+const chargeCents = () => (switching ? switching.amount_cents : state.subscription.next_charge.amount_cents ?? state.subscription.plan.price_cents);
+/** O que o servidor precisa para cobrar a troca (ele confere tudo de novo). */
+const switchBody = () => (switching ? { plan_id: switching.plan.id, seats: switching.seats, seat_emails: switching.seat_emails } : undefined);
 
 /** Data do vencimento num mês (AAAA-MM): o dia combinado ou o último dia do mês, se ele for mais curto. */
 function dueDateOf(month, dueDay) {
@@ -294,16 +301,19 @@ function dueDateOf(month, dueDay) {
 /** A mensalidade em cobrança ainda não venceu? */
 const notDueYet = (sub) => dueDateOf(sub.next_charge.month, sub.due_day) >= new Date().toLocaleDateString('sv-SE');
 
-function renderPlanChoices(plans, currentId, sales = { open: true }) {
+/** active: o cliente está com o plano ativo (os outros planos viram "Trocar para este": a troca é paga). */
+function renderPlanChoices(plans, currentId, sales = { open: true }, active = false) {
   $('#mini-plans').innerHTML = plans.map((p) => `
     <div class="mini-plan ${p.featured ? 'featured' : ''}">
       <div><strong>${esc(p.name)}</strong>${p.description ? `<span class="muted">${esc(p.description)}</span>` : ''}${p.max_seats > 1 ? `<span class="muted seats-note">Preço por vaga · até ${p.max_seats} vagas</span>` : ''}</div>
       <div class="mini-right">
         <span class="mini-price">${brl(p.price_cents)}<small>/mês</small></span>
-        ${p.sold_out
+        ${active && p.id === currentId
+    ? '<button class="btn btn-outline" disabled>Seu plano atual</button>'
+    : p.sold_out
     ? '<button class="btn btn-outline" disabled>Esgotado</button>'
-    : !sales.open ? `<button class="btn btn-outline" disabled>Abre em ${esc(sales.opens_label)}</button>`
-    : `<button class="btn ${p.featured ? 'btn-primary' : 'btn-outline'}" data-plan="${p.id}">${p.id === currentId ? 'Pagar este plano' : 'Assinar'}</button>`}
+    : !sales.open && !active ? `<button class="btn btn-outline" disabled>Abre em ${esc(sales.opens_label)}</button>`
+    : `<button class="btn ${p.featured ? 'btn-primary' : 'btn-outline'}" data-plan="${p.id}">${p.id === currentId ? 'Pagar este plano' : active ? 'Trocar para este' : 'Assinar'}</button>`}
       </div>
     </div>`).join('') || '<p class="muted">Nenhum plano disponível no momento.</p>';
 }
@@ -325,9 +335,13 @@ function render(data) {
   $('#choose').classList.toggle('hidden', Boolean(sub));
   $('#choose-title').textContent = 'Escolha seu plano';
   const sales = data.sales || { open: true };
-  renderPlanChoices(plans, sub?.plan.id, sales);
-  $('#choose-closed').textContent = sales.open ? '' : sales.message;
-  $('#choose-closed').classList.toggle('hidden', sales.open);
+  renderPlanChoices(plans, sub?.plan.id, sales, sub?.status === 'ativo');
+  // plano ativo: a troca é paga (o aviso aparece em cima da lista de planos)
+  $('#choose-note').classList.toggle('hidden', sub?.status !== 'ativo');
+  // (inscrições fechadas não valem para quem já está com o plano ativo: a troca de plano pode ser feita em qualquer dia)
+  const closed = !sales.open && sub?.status !== 'ativo';
+  $('#choose-closed').textContent = closed ? sales.message : '';
+  $('#choose-closed').classList.toggle('hidden', !closed);
 
   if (sub) {
     const cancelled = sub.status === 'cancelado';
@@ -348,8 +362,9 @@ function render(data) {
     $('#cancel-btn').classList.toggle('hidden', cancelled || scheduled);
     $('#keep-box').classList.toggle('hidden', !scheduled);
     if (scheduled) $('#keep-text').innerHTML = `Você pediu o cancelamento. Seu plano continua ativo até <strong>${fmtDate(sub.cancel_at)}</strong> e depois será encerrado. Mudou de ideia?`;
-    // com cancelamento agendado, pode assinar outro plano no lugar
-    $('#change-btn').classList.toggle('hidden', active && !scheduled);
+    // plano ativo: pode trocar de plano pagando o valor cheio do plano novo (precisa do pagamento online)
+    $('#change-btn').textContent = active ? 'Trocar de plano' : 'Escolher outro plano';
+    $('#change-btn').classList.toggle('hidden', active && !can_pay);
 
     // renovação automática no cartão
     const ap = sub.autopay;
@@ -426,7 +441,8 @@ async function choosePlan(planId) {
     flash(view.manual.pix_key ? `Plano escolhido! Pague via Pix na chave ${view.manual.pix_key}.` : 'Plano escolhido! Entraremos em contato para o pagamento.', 'ok');
     return;
   }
-  openPayment(cardMode());
+  // plano ativo escolhendo outro plano: view.switch traz o resumo da troca (o plano só muda quando o pagamento é aprovado)
+  openPayment(cardMode(), view.switch || null);
 }
 
 /**
@@ -505,7 +521,7 @@ async function mountBrick() {
   brickController = await mpInstance.bricks().create('cardPayment', 'cardPaymentBrick_container', {
     // e-mail e CPF do TITULAR do cartão (passo anterior): o antifraude compara com os dados do cartão
     initialization: {
-      amount: (sub.next_charge.amount_cents ?? sub.plan.price_cents) / 100,
+      amount: chargeCents() / 100,
       payer: {
         email: holder?.email || state.customer.email,
         ...(holder?.cpf ? { identification: { type: 'CPF', number: holder.cpf } } : {}),
@@ -530,6 +546,7 @@ async function mountBrick() {
           body: {
             card: { ...formData, payment_type_id: additionalData?.paymentTypeId },
             mode: payMode === 'once' ? 'once' : undefined,
+            switch: payMode === 'card' ? undefined : switchBody(),
             holder: holder || undefined,
             device_id: window.MP_DEVICE_SESSION_ID || undefined,
           },
@@ -537,9 +554,11 @@ async function mountBrick() {
           resolve();
           if (out.status === 'challenge') return showChallenge(out);
           if (out.status === 'approved') {
+            const done = switching; // closePayment() encerra a troca em andamento
             closePayment();
             render(out.view);
             flash(payMode === 'card' ? out.message
+              : done ? switchDoneText(done)
               : payMode === 'once' ? 'Pagamento aprovado! Seu plano está ativo.'
               : 'Pagamento aprovado! Sua assinatura está ativa, com renovação automática.', 'ok');
           } else if (out.status === 'pending') {
@@ -590,17 +609,34 @@ function firstChargeNote(sub) {
     : `<strong>Primeiro pagamento proporcional: ${brl(f.cents)}</strong> (${dias}, até o ${due}).
        Depois, <strong>${monthly} todo ${due}</strong>, a partir de ${fmtDate(f.next_due)}.`;
 }
+/** Texto da troca de plano: quanto paga agora, o que muda no vencimento e o que acontece com o plano atual. */
+function switchNote(method) {
+  const s = switching;
+  const name = `${esc(s.plan.name)}${s.seats > 1 ? ` (${s.seats} vagas)` : ''}`;
+  const lost = s.from.lost_until ? `, pagos até ${fmtDate(s.from.lost_until)},` : '';
+  return [
+    `<strong>Troca de plano: ${brl(s.amount_cents)} agora</strong>, o valor cheio do ${name}.`,
+    `O plano novo vale <strong>1 mês a partir do pagamento</strong>, e o dia do pagamento passa a ser o seu vencimento: pagando hoje, <strong>todo dia ${s.due_day}</strong> (o próximo em ${fmtDate(s.next_due)}).`,
+    `Os dias que faltam do ${esc(s.from.name)}${lost} <strong>não viram desconto nem crédito</strong>.`,
+    s.from.cancel_scheduled ? 'O cancelamento que você tinha pedido deixa de valer.' : '',
+    s.from.autopay ? 'Sua renovação automática atual é encerrada na troca. Você pode ligar de novo ao pagar a próxima mensalidade.' : '',
+    method === 'pix' ? 'O plano muda assim que o Pix for confirmado (leva poucos segundos).'
+      : 'No cartão, este pagamento é avulso: nada é cobrado sozinho depois.',
+  ].filter(Boolean).join('<br>');
+}
+const switchDoneText = (done) => `Pagamento aprovado! Você agora está no ${done.plan.name}, com vencimento todo dia ${state.subscription?.due_day ?? done.due_day}.`;
 /** Modo do pagamento no cartão: assinatura só quando ligada e não for o 1º pagamento proporcional. */
 const cardMode = () => 'once'; // ao abrir, o cartão começa no avulso; o cliente pode trocar para a renovação automática
 /** A renovação automática pode ser escolhida agora? (o 1º pagamento proporcional é sempre avulso) */
-const canAutopay = () => Boolean(state.card_subscription && !state.subscription?.first_charge);
+const canAutopay = () => Boolean(state.card_subscription && !state.subscription?.first_charge && !switching); // a troca de plano também é avulsa
 
 /** Texto explicando o que acontece no cartão, conforme o modo. */
 function cardNoteFor(mode) {
   const sub = state.subscription;
-  const price = brl(sub.next_charge.amount_cents ?? sub.plan.price_cents);
+  const price = brl(chargeCents());
   const first = firstChargeNote(sub);
   if (mode === 'card') return 'As próximas cobranças automáticas serão feitas no novo cartão. <strong>Nada é cobrado agora.</strong>';
+  if (switching) return switchNote('card');
   if (first) return `${first} Nada é cobrado sozinho.`;
   if (mode === 'once') {
     return `Pagamento da mensalidade de <strong>${fmtMonth(sub.next_charge.month)} (${price})</strong> no cartão de crédito, <strong>só este mês</strong>.
@@ -624,17 +660,21 @@ function setCardMode(mode) {
 }
 document.querySelectorAll('#card-mode button').forEach((b) => b.addEventListener('click', () => setCardMode(b.dataset.mode)));
 
-function openPayment(mode = 'once') {
+/** sw: resumo da troca de plano (de /subscribe) quando o pagamento é de uma troca; sem ele, paga a mensalidade em cobrança. */
+function openPayment(mode = 'once', sw = null) {
   const sub = state.subscription;
   if (!sub || !state.can_pay) return;
-  const price = brl(sub.next_charge.amount_cents ?? sub.plan.price_cents);
-  const first = firstChargeNote(sub);
+  switching = mode === 'card' ? null : sw;
+  const price = brl(chargeCents());
+  const first = switching ? '' : firstChargeNote(sub);
   // cartão desligado para pagamentos novos: só Pix (a troca de cartão de quem já tem renovação automática continua)
   const pixOnly = !state.card_enabled && state.pix_enabled && mode !== 'card';
   $('#pay-eyebrow').innerHTML = mode === 'card' ? `${methodIcon('credito')} Trocar cartão`
+    : switching ? `${methodIcon(state.pix_enabled ? 'pix' : 'credito')} Troca de plano`
     : pixOnly ? `${methodIcon('pix')} Pagamento por Pix` : `${methodIcon(state.pix_enabled ? 'pix' : 'credito')} Pagamento da mensalidade`;
-  $('#pay-plan').textContent = sub.seats > 1 ? `${sub.plan.name} · ${sub.seats} vagas` : sub.plan.name;
-  $('#pay-amount').textContent = first ? `${price} agora` : `${price}/mês`;
+  const shown = switching ? { name: switching.plan.name, seats: switching.seats } : { name: sub.plan.name, seats: sub.seats };
+  $('#pay-plan').textContent = shown.seats > 1 ? `${shown.name} · ${shown.seats} vagas` : shown.name;
+  $('#pay-amount').textContent = first || switching ? `${price} agora` : `${price}/mês`;
   // no cartão o cliente escolhe: só este mês ou renovação automática (menos na troca de cartão e no 1º pagamento proporcional)
   $('#card-mode').classList.toggle('hidden', !(mode !== 'card' && canAutopay() && state.card_once));
   $('#card-error').classList.add('hidden');
@@ -812,7 +852,8 @@ function payMethod(method) {
   $('#pay-pix').classList.toggle('hidden', method !== 'pix');
   const sub = state.subscription;
   $('#pay-month').innerHTML = method === 'pix'
-    ? sub.first_charge ? `${firstChargeNote(sub)} O plano ativa assim que o Pix for confirmado (leva poucos segundos).`
+    ? switching ? switchNote('pix')
+    : sub.first_charge ? `${firstChargeNote(sub)} O plano ativa assim que o Pix for confirmado (leva poucos segundos).`
     : `Pix de <strong>${brl(sub.plan.price_cents)}</strong> referente à mensalidade de ${fmtMonth(sub.next_charge.month)}.
        ${state.card_subscription ? 'Com Pix, <strong>você paga todo mês</strong> (avisamos pelo WhatsApp antes do vencimento). Prefere não se preocupar? Use o cartão com renovação automática.'
          : 'O plano ativa assim que o Pix for confirmado (leva poucos segundos).'}`
@@ -844,9 +885,10 @@ async function checkChallenge(showWaiting = false) {
     const out = await call('/pay/challenge', { method: 'POST', body: { order_id: challenge.orderId } });
     if (!challenge) return;
     if (out.status === 'approved') {
+      const done = switching; // closePayment() encerra a troca em andamento
       closePayment();
       render(out.view);
-      return flash('Pagamento aprovado! Seu plano está ativo.', 'ok');
+      return flash(done ? switchDoneText(done) : 'Pagamento aprovado! Seu plano está ativo.', 'ok');
     }
     if (out.status === 'rejected') {
       stopChallenge();
@@ -904,13 +946,14 @@ function closePayment() {
   stopPix();
   stopChallenge();
   unmountBrick();
+  switching = null; // fechou o pagamento: a troca de plano em andamento é abandonada (nada foi alterado)
   if ($('#pay-dlg').open) $('#pay-dlg').close();
 }
 
 document.querySelectorAll('.pm-slot').forEach((el) => { el.outerHTML = methodIcon(el.dataset.icon); }); // ícones nas abas
 document.querySelectorAll('#pay-tabs button').forEach((b) => b.addEventListener('click', () => payMethod(b.dataset.method)));
 $('#pay-close').addEventListener('click', closePayment);
-$('#pay-dlg').addEventListener('cancel', () => { stopPix(); stopChallenge(); unmountBrick(); });
+$('#pay-dlg').addEventListener('cancel', () => { stopPix(); stopChallenge(); unmountBrick(); switching = null; });
 
 $('#pix-btn').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
@@ -918,7 +961,7 @@ $('#pix-btn').addEventListener('click', async (e) => {
   btn.textContent = 'Gerando…';
   $('#pix-error').classList.add('hidden');
   try {
-    const { pix } = await call('/pay', { method: 'POST', body: { method: 'pix' } });
+    const { pix } = await call('/pay', { method: 'POST', body: { method: 'pix', switch: switchBody() } });
     if (pix.qr_code_base64) $('#pix-qr').src = `data:image/png;base64,${pix.qr_code_base64}`;
     $('#pix-qr').classList.toggle('hidden', !pix.qr_code_base64);
     $('#pix-code').value = pix.qr_code || '';
@@ -933,9 +976,10 @@ $('#pix-btn').addEventListener('click', async (e) => {
       try {
         const data = await call('/sync', { method: 'POST', body: { order_id: pix.order_id } });
         if (data.payments.length > paidBefore) {
+          const done = switching; // closePayment() encerra a troca em andamento
           closePayment();
           render(data);
-          flash('Pix recebido! Seu plano está ativo.', 'ok');
+          flash(done ? switchDoneText(done).replace('Pagamento aprovado!', 'Pix recebido!') : 'Pix recebido! Seu plano está ativo.', 'ok');
         }
       } catch { /* tenta de novo no próximo ciclo */ }
     }, 5000);
@@ -973,7 +1017,7 @@ $('#card-btn').addEventListener('click', () => openPayment('card'));
 
 $('#change-btn').addEventListener('click', () => {
   $('#choose').classList.remove('hidden');
-  $('#choose-title').textContent = 'Escolher outro plano';
+  $('#choose-title').textContent = state?.subscription?.status === 'ativo' ? 'Trocar de plano' : 'Escolher outro plano';
   $('#choose').scrollIntoView({ behavior: 'smooth' });
 });
 

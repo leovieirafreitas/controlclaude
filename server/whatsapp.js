@@ -154,11 +154,12 @@ async function pushEvent(key, vars, tag) {
 // ------------------------------------------------------------------ eventos
 
 /** Pagamento aprovado pelo site: "nova assinatura" no 1º pagamento, "pagamento recebido" nos seguintes. */
-export async function notifyPayment({ subscriberId, month, amountCents, method, orderId, autopay = false }) {
+export async function notifyPayment({ subscriberId, month, amountCents, method, orderId, autopay = false, switched = null }) {
   const s = await subscriberInfo(subscriberId).catch(() => null);
   if (!s) return;
   const first = s.payments_count <= 1;
   const how = autopay ? `${METHOD[method] || 'Cartão'} (renovação automática)` : METHOD[method] || method;
+  if (switched) return notifyPlanSwitch(s, { month, amountCents, how, orderId, ...switched });
 
   // Notificação no app do painel (celular do admin)
   const pv = varsFor(s, { valor: brl(amountCents), forma: how, mes: fmtMonth(month) });
@@ -184,6 +185,63 @@ export async function notifyPayment({ subscriberId, month, amountCents, method, 
   const key = first ? (autopay ? 'wa_boas_vindas_auto' : 'wa_boas_vindas') : (autopay ? 'wa_renovacao' : 'wa_pagamento');
   const text = await waText(key, pv);
   if (text) fire(notifyCustomer(s.phone, text));
+}
+
+/**
+ * Troca de plano paga pelo cliente na Área do assinante (o plano já foi trocado; `s` é a situação nova).
+ * from*: como era antes · autopay: null (não tinha renovação automática) | 'encerrada' | 'falhou' (não deu para encerrar no Mercado Pago)
+ */
+async function notifyPlanSwitch(s, { month, amountCents, how, orderId, fromPlan, fromSeats = 1, fromCents, fromDueDay, autopay = null }) {
+  const before = `${fromPlan}${fromSeats > 1 ? ` (${fromSeats} vagas)` : ''}`;
+  const nextDue = fmtDate(dueDate(addMonths(month, 1), s.due_day));
+  const pv = varsFor(s, { valor: brl(amountCents), forma: how, mes: fmtMonth(month), plano_anterior: before, vencimento: nextDue });
+  pushEvent('push_troca_plano', pv, `troca-${s.id}-${orderId}`);
+  if (!canSend) return;
+  if (whatsappConfigured) {
+    fire(notifyAdmin([
+      '*Troca de plano*',
+      '',
+      ...contactLines(s),
+      '',
+      `*Plano anterior:* ${before}${fromCents != null ? ` (${brl(fromCents)}/mês)` : ''}`,
+      `*Plano novo:* ${s.plan_name} (${brl(s.price_cents)}/mês)`,
+      `*Valor pago:* ${brl(amountCents)} via ${how} (valor cheio do plano novo, sem desconto)`,
+      String(fromDueDay) === String(s.due_day)
+        ? `*Vencimento:* continua todo dia ${s.due_day} (próximo em ${nextDue})`
+        : `*Vencimento:* passou do dia ${fromDueDay} para o dia ${s.due_day} (próximo em ${nextDue})`,
+      '',
+      '*Ajuste o acesso dele no Claude para o plano novo.*',
+      autopay === 'encerrada' ? 'A renovação automática do plano antigo foi encerrada. Ele pode ligar de novo ao pagar a próxima mensalidade.' : null,
+      autopay === 'falhou' ? '*ATENÇÃO:* não consegui encerrar a renovação automática do plano antigo no Mercado Pago. Encerre à mão (Mercado Pago → Assinaturas), senão o cartão dele será cobrado no valor antigo.' : null,
+      '',
+      `Pedido Mercado Pago: ${orderId}`,
+      nowBR(),
+    ].filter((l) => l !== null).join('\n')));
+  }
+  const text = await waText('wa_troca_plano', pv);
+  if (text) fire(notifyCustomer(s.phone, text));
+}
+
+/** Pagamento de uma troca de plano que não pôde ser aplicada: o dinheiro entrou, o plano continua o antigo e o admin decide. */
+export async function notifySwitchFailed({ subscriberId, amountCents, orderId, reason, planName }) {
+  const s = await subscriberInfo(subscriberId).catch(() => null);
+  if (!s) return;
+  firePush({ title: 'Troca de plano não aplicada', body: `${s.name}\nPagou ${brl(amountCents)}, mas a troca não foi feita.`, tag: `troca-falhou-${s.id}-${orderId}`, url: '/admin#subscribers' });
+  if (!whatsappConfigured) return;
+  fire(notifyAdmin([
+    '*Troca de plano NÃO aplicada*',
+    '',
+    ...contactLines(s),
+    '',
+    `*Plano atual:* ${s.plan_name} (${brl(s.price_cents)}/mês)`,
+    planName ? `*Plano que ele escolheu:* ${planName}` : null,
+    `*Valor pago:* ${brl(amountCents)}`,
+    `*Motivo:* ${reason}.`,
+    '',
+    '_O pagamento foi registrado, mas o plano continua o antigo. Troque o plano dele no painel (Assinantes → Editar) ou devolva o valor._',
+    `Pedido Mercado Pago: ${orderId}`,
+    nowBR(),
+  ].filter((l) => l !== null).join('\n')));
 }
 
 /** Cliente cancelou pela Área do assinante. `accessUntil` = último dia de acesso (null = acabou na hora). */

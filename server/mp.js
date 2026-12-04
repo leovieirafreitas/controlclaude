@@ -5,7 +5,8 @@
 // o servidor só recebe o token.
 import { todayISO } from './time.js';
 import { all, get, run } from './db.js';
-import { notifyPayment, notifyUnderpaid, notifyReactivated, notifyPaymentIssue } from './whatsapp.js';
+import { MAX_DUE_DAY } from './prorata.js';
+import { notifyPayment, notifyUnderpaid, notifyReactivated, notifyPaymentIssue, notifySwitchFailed } from './whatsapp.js';
 
 const TOKEN = process.env.MP_ACCESS_TOKEN || '';
 export const MP_PUBLIC_KEY = process.env.MP_PUBLIC_KEY || '';
@@ -42,8 +43,9 @@ async function mp(path, { method = 'GET', body, deviceId } = {}) {
 }
 
 // Referência do pedido: sub_<id do assinante>_<AAAAMM> (a Orders API só aceita letras, números, _ e -)
-const extRef = (subscriberId, month) => `sub_${subscriberId}_${month.replace('-', '')}`;
-const REF_RE = /^sub_(\d+)_(\d{4})(0[1-9]|1[0-2])$/;
+// Pedido de TROCA DE PLANO: ganha o sufixo _c<id da linha de checkouts que guarda o plano escolhido> (ver "troca de plano").
+const extRef = (subscriberId, month, switchId) => `sub_${subscriberId}_${month.replace('-', '')}${switchId ? `_c${switchId}` : ''}`;
+const REF_RE = /^sub_(\d+)_(\d{4})(0[1-9]|1[0-2])(?:_c(\d+))?$/;
 const money = (cents) => (cents / 100).toFixed(2);
 const METHOD = { credit_card: 'credito', debit_card: 'debito', prepaid_card: 'credito', bank_transfer: 'pix', ticket: 'boleto' };
 
@@ -107,35 +109,172 @@ async function recordOrder(order) {
   if (!approved) return false;
   const m = REF_RE.exec(order.external_reference || '');
   if (!m) return false;
-  const [, subId, year, mm] = m;
+  const [, subId, year, mm, switchId] = m;
   const month = `${year}-${mm}`;
   const sub = await get('SELECT id, status FROM subscribers WHERE id = ?', [Number(subId)]);
   if (!sub) return false;
+  const payment = {
+    subId: sub.id, orderId: order.id,
+    amountCents: Math.round(Number(pay.amount || order.total_amount) * 100),
+    method: METHOD[pay.payment_method?.type] || 'credito',
+    notes: `Mercado Pago ${order.id}`, mpId: String(pay.id || order.id),
+  };
+
+  // Pedido de troca de plano: é este pagamento que faz a troca valer (true/false = resolvido; null = segue como pagamento comum)
+  if (switchId) {
+    const switched = await applySwitch(Number(switchId), payment);
+    if (switched !== null) return switched;
+  }
 
   const r = await run(`
     INSERT INTO payments (subscriber_id, ref_month, amount_cents, paid_at, method, notes, mp_payment_id)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (mp_payment_id) WHERE mp_payment_id IS NOT NULL DO NOTHING`, [
-    sub.id, month, Math.round(Number(pay.amount || order.total_amount) * 100),
+    sub.id, month, payment.amountCents,
     todayISO(),
-    METHOD[pay.payment_method?.type] || 'credito', `Mercado Pago ${order.id}`, String(pay.id || order.id)]);
+    payment.method, payment.notes, payment.mpId]);
 
-  if (r.rowCount) await activateIfPaid(sub.id, month, Math.round(Number(pay.amount || order.total_amount) * 100));
+  if (r.rowCount) await activateIfPaid(sub.id, month, payment.amountCents);
   if (r.rowCount) {
     // Aviso no WhatsApp do admin (não espera nem quebra o pagamento se falhar)
     notifyPayment({
       subscriberId: sub.id, month, orderId: order.id,
-      amountCents: Math.round(Number(pay.amount || order.total_amount) * 100),
-      method: METHOD[pay.payment_method?.type] || 'credito',
+      amountCents: payment.amountCents,
+      method: payment.method,
     }).catch((e) => console.error('WhatsApp:', e.message));
   }
   return Boolean(r.rowCount);
 }
 
-async function saveCheckout(sub, month, order, amountCents) {
+async function saveCheckout(sub, month, order, amountCents, switchId = null) {
+  if (switchId) {
+    // troca de plano: a linha já existe (foi criada antes do pedido, com o plano escolhido); só anota o pedido nela
+    await run('UPDATE checkouts SET external_reference = ?, preference_id = ? WHERE id = ? AND subscriber_id = ?',
+      [extRef(sub.id, month, switchId), order.id, switchId, sub.id]);
+    return;
+  }
   await run(`
     INSERT INTO checkouts (subscriber_id, ref_month, external_reference, preference_id, amount_cents)
     VALUES (?, ?, ?, ?, ?)`, [sub.id, month, extRef(sub.id, month), order.id, amountCents]);
+}
+
+// ------------------------------------------------------------------ troca de plano
+//
+// Quem está com o plano ATIVO troca de plano pagando o valor CHEIO do plano novo. O plano só muda quando esse
+// pagamento é aprovado. O pagamento vale 1 mês a partir do dia em que entra, e esse dia passa a ser o vencimento.
+// Os dias que faltavam do plano antigo não viram desconto nem crédito.
+//
+// O plano escolhido fica guardado numa linha de checkouts (colunas switch_*), criada ANTES do pedido no Mercado Pago
+// e citada na referência do pedido (sufixo _c<id>). Assim, por onde quer que o pagamento chegue (tela aberta, webhook
+// ou conferência automática), o sistema sabe qual troca aquele pedido pagou — e um Pix antigo, do plano antigo,
+// nunca troca o plano de ninguém.
+
+// As colunas são criadas sozinhas ao iniciar (o mesmo SQL está em supabase/schema.sql, v20).
+let switchColumns = null;
+export function switchColumnsReady() {
+  switchColumns ||= run(`alter table public.checkouts
+    add column if not exists switch_plan_id bigint,
+    add column if not exists switch_seats integer,
+    add column if not exists switch_seat_emails text`).catch((e) => { switchColumns = null; throw e; });
+  return switchColumns;
+}
+switchColumnsReady().catch((e) => console.error('Troca de plano (criar colunas em checkouts):', e.message));
+
+/**
+ * Guarda a troca escolhida ({ plan_id, seats, seat_emails, cents }) e devolve o id que vai na referência do pedido.
+ * Chame logo antes de criar o pedido no Mercado Pago (payWithPix / payWithCard recebem esse id).
+ */
+export async function createSwitch(sub, month, sw) {
+  await switchColumnsReady();
+  const r = await run(`
+    INSERT INTO checkouts (subscriber_id, ref_month, external_reference, preference_id, amount_cents, switch_plan_id, switch_seats, switch_seat_emails)
+    VALUES (?, ?, 'troca', 'troca', ?, ?, ?, ?) RETURNING id`,
+  [sub.id, month, sw.cents, sw.plan_id, sw.seats, sw.seat_emails || null]);
+  return r.rows[0].id;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Encerra a renovação automática do plano antigo (valor e dia antigos). Retorna false se o Mercado Pago não deixou. */
+async function endOldAutopay(sub) {
+  for (let i = 0; i < 3; i++) {
+    try {
+      await setAutopayStatus(sub, 'cancelled');
+      return true;
+    } catch (err) {
+      console.error(`Mercado Pago (encerrar renovação do plano antigo, tentativa ${i + 1} de 3):`, err.message);
+      if (i < 2) await sleep(1500);
+    }
+  }
+  return false;
+}
+
+/**
+ * Aplica a troca de plano paga por um pedido aprovado (idempotente).
+ * O pagamento e a troca são gravados no MESMO comando: nunca fica um sem o outro.
+ * Retorna true se trocou agora, false se este pagamento já estava registrado, e null se a troca não pode ser
+ * aplicada (quem chamou registra como pagamento comum, para o dinheiro não ficar sem registro, e o admin é avisado).
+ */
+async function applySwitch(switchId, payment) {
+  const row = await get('SELECT * FROM checkouts WHERE id = ? AND subscriber_id = ? AND switch_plan_id IS NOT NULL', [switchId, payment.subId]);
+  const [sub, plan] = await Promise.all([
+    get('SELECT s.*, p.name AS plan_name, COALESCE(s.monthly_cents, p.price_cents) AS price_cents FROM subscribers s JOIN plans p ON p.id = s.plan_id WHERE s.id = ?', [payment.subId]),
+    row ? get('SELECT id, name FROM plans WHERE id = ?', [row.switch_plan_id]) : null,
+  ]);
+  if (!sub) return null;
+  const problem = !row ? 'o pedido de troca não foi encontrado'
+    : !plan ? 'o plano escolhido não existe mais'
+    : payment.amountCents < Number(row.amount_cents) ? 'o valor pago é menor que o do plano novo' : null;
+  if (problem) {
+    // só avisa se o pagamento ainda não estava registrado (as conferências repetem a consulta do mesmo pedido)
+    if (!(await get('SELECT 1 AS x FROM payments WHERE mp_payment_id = ?', [payment.mpId]))) {
+      console.warn(`Troca de plano não aplicada (assinante ${sub.id}, pedido ${payment.orderId}): ${problem}`);
+      notifySwitchFailed({ subscriberId: sub.id, amountCents: payment.amountCents, orderId: payment.orderId, reason: problem, planName: plan?.name })
+        .catch((e) => console.error('Aviso de troca não aplicada:', e.message));
+    }
+    return null;
+  }
+
+  const today = todayISO();
+  const month = today.slice(0, 7); // o pagamento vale 1 mês a partir de HOJE: quita o mês que começa hoje
+  const day = Math.min(Number(today.slice(8, 10)), MAX_DUE_DAY); // e hoje passa a ser o dia do vencimento
+  const seats = Number(row.switch_seats) || 1;
+  const br = today.split('-').reverse().join('/');
+  const note = ` · Trocou do ${sub.plan_name} para o ${plan.name} em ${br} (pagou R$ ${money(payment.amountCents).replace('.', ',')}; vencimento: dia ${sub.due_day} → dia ${day})`;
+  const r = await run(`
+    WITH pay AS (
+      INSERT INTO payments (subscriber_id, ref_month, amount_cents, paid_at, method, notes, mp_payment_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (mp_payment_id) WHERE mp_payment_id IS NOT NULL DO NOTHING
+      RETURNING id)
+    UPDATE subscribers s SET plan_id = ?, monthly_cents = ?, seats = ?, seat_emails = ?, due_day = ?,
+      -- 1º pagamento proporcional que ainda valia para este mês ou para a frente era do plano antigo: deixa de valer
+      first_month = CASE WHEN s.first_month >= ? THEN NULL ELSE s.first_month END,
+      first_cents = CASE WHEN s.first_month >= ? THEN NULL ELSE s.first_cents END,
+      -- quem tinha cancelamento agendado continua assinante, agora no plano novo
+      cancel_at = NULL, cancel_requested_at = NULL, retention_answer = NULL,
+      mp_preapproval_pending = NULL,
+      notes = trim(coalesce(s.notes, '') || ?::text)
+    WHERE s.id = ? AND EXISTS (SELECT 1 FROM pay)
+    RETURNING s.id`, [
+    sub.id, month, payment.amountCents, today, payment.method, payment.notes, payment.mpId,
+    plan.id, Number(row.amount_cents), seats, row.switch_seat_emails || null, day,
+    month, month, note, sub.id]);
+  if (!r.rowCount) return false; // pagamento já registrado antes (webhook e tela conferindo ao mesmo tempo)
+  console.log(`Troca de plano: assinante ${sub.id}, ${sub.plan_name} → ${plan.name} (pedido ${payment.orderId})`);
+
+  // A renovação automática e o link de assinatura do plano antigo (valor e dia antigos) deixam de valer
+  let autopay = null; // null = não tinha · 'encerrada' · 'falhou' (o admin precisa encerrar à mão)
+  if (sub.mp_preapproval_id && sub.autopay_status !== 'cancelled') autopay = (await endOldAutopay(sub)) ? 'encerrada' : 'falhou';
+  if (sub.mp_preapproval_pending) {
+    cancelPreapproval(sub.mp_preapproval_pending).catch((e) => console.error('Mercado Pago (cancelar link do plano antigo):', e.message));
+  }
+  await activateIfPaid(sub.id, month, payment.amountCents); // estava desativado ou cancelado: volta a ficar ativo
+  notifyPayment({
+    subscriberId: sub.id, month, orderId: payment.orderId, amountCents: payment.amountCents, method: payment.method,
+    switched: { fromPlan: sub.plan_name, fromSeats: Number(sub.seats) || 1, fromCents: sub.price_cents, fromDueDay: sub.due_day, autopay },
+  }).catch((e) => console.error('WhatsApp:', e.message));
+  return true;
 }
 
 /**
@@ -177,7 +316,7 @@ function buyerHistory(h) {
   return info;
 }
 
-export async function payWithCard(sub, plan, month, card, deviceId, holder, history) {
+export async function payWithCard(sub, plan, month, card, deviceId, holder, history, switchId = null) {
   const type = card.payment_type_id || (String(card.payment_method_id).startsWith('deb') ? 'debit_card' : 'credit_card');
   const identification = card.payer?.identification?.number
     ? { type: card.payer.identification.type || 'CPF', number: String(card.payer.identification.number).replace(/\D/g, '') }
@@ -187,7 +326,7 @@ export async function payWithCard(sub, plan, month, card, deviceId, holder, hist
     type: 'online',
     processing_mode: 'automatic',
     total_amount: money(plan.price_cents),
-    external_reference: extRef(sub.id, month),
+    external_reference: extRef(sub.id, month, switchId),
     description,
     // dados do TITULAR do cartão (checkout): o antifraude compara com o cartão
     payer: { email: card.payer?.email || sub.email, ...(identification ? { identification } : {}), ...payerExtra(holder) },
@@ -221,7 +360,7 @@ export async function payWithCard(sub, plan, month, card, deviceId, holder, hist
     // Recusa do cartão: a Orders API devolve erro HTTP com o pedido (e o motivo) no corpo.
     const failedPay = err.data?.data?.transactions?.payments?.[0];
     if (!failedPay?.status_detail) return null;
-    if (err.data.data.id) await saveCheckout(sub, month, err.data.data, plan.price_cents);
+    if (err.data.data.id) await saveCheckout(sub, month, err.data.data, plan.price_cents, switchId);
     return { status: 'rejected', detail: failedPay.status_detail, message: rejectMessage(failedPay.status_detail) };
   };
   let order;
@@ -237,7 +376,7 @@ export async function payWithCard(sub, plan, month, card, deviceId, holder, hist
       if (err.mpStatus !== 400 || i === bodies.length - 1) throw err;
     }
   }
-  await saveCheckout(sub, month, order, plan.price_cents);
+  await saveCheckout(sub, month, order, plan.price_cents, switchId);
   return orderOutcome(order);
 }
 
@@ -268,21 +407,21 @@ export async function cardOrderResult(orderId, subscriberId) {
   return out.status === 'challenge' ? { status: 'waiting', message: 'Aguardando a confirmação do banco…' } : out;
 }
 
-/** Gera um Pix. Retorna { order_id, qr_code, qr_code_base64, ticket_url } */
-export async function payWithPix(sub, plan, month) {
+/** Gera um Pix. Retorna { order_id, qr_code, qr_code_base64, ticket_url }. switchId: pedido de troca de plano (createSwitch). */
+export async function payWithPix(sub, plan, month, switchId = null) {
   const order = await mp('/v1/orders', {
     method: 'POST',
     body: {
       type: 'online',
       processing_mode: 'automatic',
       total_amount: money(plan.price_cents),
-      external_reference: extRef(sub.id, month),
+      external_reference: extRef(sub.id, month, switchId),
       description: `${plan.name} — mensalidade ${month.slice(5)}-${month.slice(0, 4)}`,
       payer: { email: sub.email },
       transactions: { payments: [{ amount: money(plan.price_cents), payment_method: { id: 'pix', type: 'bank_transfer' } }] },
     },
   });
-  await saveCheckout(sub, month, order, plan.price_cents);
+  await saveCheckout(sub, month, order, plan.price_cents, switchId);
   const pay = firstPayment(order);
   const pm = pay.payment_method || {};
   return { order_id: order.id, qr_code: pm.qr_code, qr_code_base64: pm.qr_code_base64, ticket_url: pm.ticket_url,
@@ -632,8 +771,18 @@ export async function handlePaymentIssue(d) {
   if (auto) {
     row = await get('SELECT id, ref_month, amount_cents, method FROM payments WHERE subscriber_id = ? AND mp_payment_id = ?', [subId, String(d.id)]);
   } else {
-    const rows = await all('SELECT id, ref_month, amount_cents, method, notes FROM payments WHERE subscriber_id = ? AND ref_month = ? AND mp_payment_id IS NOT NULL', [subId, `${m[2]}-${m[3]}`]);
-    row = (d.order?.id && rows.find((r) => r.notes && r.notes.includes(String(d.order.id)))) || (rows.length === 1 ? rows[0] : null);
+    // troca de plano: a referência aponta para a linha de checkouts, que guarda o número do pedido (o pagamento da troca
+    // é anotado no mês em que entrou, que pode não ser o mês da referência, e divide o mês com a mensalidade do plano antigo)
+    const co = m[4] ? await get('SELECT preference_id FROM checkouts WHERE id = ? AND subscriber_id = ?', [Number(m[4]), subId]) : null;
+    if (co) {
+      row = await get(`SELECT id, ref_month, amount_cents, method, notes FROM payments
+        WHERE subscriber_id = ? AND mp_payment_id IS NOT NULL AND (notes = ?::text OR notes LIKE ?::text || ' %')`,
+      [subId, `Mercado Pago ${co.preference_id}`, `Mercado Pago ${co.preference_id}`]);
+    }
+    if (!m[4]) {
+      const rows = await all('SELECT id, ref_month, amount_cents, method, notes FROM payments WHERE subscriber_id = ? AND ref_month = ? AND mp_payment_id IS NOT NULL', [subId, `${m[2]}-${m[3]}`]);
+      row = (d.order?.id && rows.find((r) => r.notes && r.notes.includes(String(d.order.id)))) || (rows.length === 1 ? rows[0] : null);
+    }
   }
   let reopened = false;
   if (row && lost > 0) {

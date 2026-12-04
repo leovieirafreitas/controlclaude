@@ -222,3 +222,11 @@ alter table public.waitlist enable row level security;  -- sem políticas: só o
 -- próprio convite do Claude. O cliente informa ao escolher as vagas; o admin pode corrigir no painel.
 -- (o servidor também cria esta coluna sozinho ao iniciar)
 alter table public.subscribers add column if not exists seat_emails text;
+
+-- v20: troca de plano paga. Quem está com o plano ativo troca pagando o valor cheio do plano novo; o plano só muda
+-- quando o pagamento é aprovado. A linha de checkouts guarda o plano escolhido e é citada na referência do pedido
+-- do Mercado Pago (sub_<id>_<AAAAMM>_c<id desta linha>). Vazias (null) = pedido comum, sem troca.
+-- (o servidor também cria estas colunas sozinho ao iniciar)
+alter table public.checkouts add column if not exists switch_plan_id     bigint;   -- plano novo
+alter table public.checkouts add column if not exists switch_seats       integer;  -- vagas no plano novo
+alter table public.checkouts add column if not exists switch_seat_emails text;     -- e-mails das outras vagas
