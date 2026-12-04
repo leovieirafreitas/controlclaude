@@ -7,7 +7,7 @@
 // Esqueci a senha: código por e-mail (Resend) + nova senha.
 import { Router } from 'express';
 import { all, get, run } from './db.js';
-import { firstCharge, prorataConfig, dueDate, currentCycle, shiftMonth, salesWindowToday, salesClosedMessage, MAX_DUE_DAY } from './prorata.js';
+import { firstTerms, prorataConfig, dueDate, currentCycle, shiftMonth, salesWindowToday, salesClosedMessage, MAX_DUE_DAY } from './prorata.js';
 import { ApiError, h, str, todayISO, getSettings, SOLD_OUT_SQL, LICENSES_LEFT_SQL, planSoldOut, checkSeats, checkSeatEmails, seatEmailsReady } from './routes.js';
 import { EMAIL_RE, OtpSilentError, checkCode, issueCode, makeSession, normEmail } from './otp.js';
 import { checkPasswordRules, hashPassword, verifyPassword } from './password.js';
@@ -125,17 +125,16 @@ export async function billingMonth(sub, priceCents, today = todayISO()) {
 
 /**
  * Cobrança de agora: { month, cents }. Cliente novo com vencimento fixo e ainda sem pagamento:
- * recalcula o 1º pagamento proporcional para HOJE e guarda (é com esse valor que o plano ativa).
+ * recalcula o 1º pagamento para HOJE e guarda (é com esse valor que o plano ativa). O dia do vencimento também é
+ * o de hoje: do dia 4 ao dia 15, o próprio dia (mensalidade cheia); nos outros, o dia fixo (cheia ou proporcional).
  */
 export async function chargeFor(sub, monthlyCents) {
   if (sub.first_month && !(await get('SELECT 1 AS x FROM payments WHERE subscriber_id = ? LIMIT 1', [sub.id]))) {
-    const f = firstCharge(todayISO(), sub.due_day, monthlyCents);
-    const month = f ? f.month : todayISO().slice(0, 7);
-    const cents = f ? f.cents : monthlyCents;
-    if (month !== sub.first_month || cents !== Number(sub.first_cents)) {
-      await run('UPDATE subscribers SET first_month = ?, first_cents = ? WHERE id = ?', [month, cents, sub.id]);
+    const t = firstTerms(todayISO(), await prorataConfig(), monthlyCents, sub.due_day);
+    if (t.due_day !== Number(sub.due_day) || t.month !== sub.first_month || t.cents !== Number(sub.first_cents)) {
+      await run('UPDATE subscribers SET due_day = ?, first_month = ?, first_cents = ? WHERE id = ?', [t.due_day, t.month, t.cents, sub.id]);
     }
-    return { month, cents, first: true };
+    return { month: t.month, cents: t.cents, first: true };
   }
   return { month: await billingMonth(sub, monthlyCents), cents: monthlyCents, first: false };
 }
@@ -342,7 +341,7 @@ memberApi.put('/password', h(async (req) => {
  */
 async function memberViewByEmail(email) {
   const month = todayISO().slice(0, 7);
-  const [customer, sub, plans, payments, sales] = await Promise.all([
+  const [customer, sub, plans, payments, sales, cfg] = await Promise.all([
     customerByEmail(email),
     get(`
       SELECT s.*, p.name AS plan_name, COALESCE(s.monthly_cents, p.price_cents) AS price_cents, p.description AS plan_description, ${SOLD_OUT_SQL} AS plan_sold_out,
@@ -363,6 +362,7 @@ async function memberViewByEmail(email) {
         WHERE c.email = ? ORDER BY s.id DESC LIMIT 1)
       ORDER BY pay.paid_at DESC, pay.id DESC LIMIT 24`, [email]),
     salesWindowToday(todayISO()),
+    prorataConfig(),
   ]);
   if (!customer) throw new ApiError(401, 'Não autenticado');
 
@@ -373,15 +373,20 @@ async function memberViewByEmail(email) {
     const cycle = currentCycle(todayISO(), sub, sub.price_cents, { this: sub.paid_this_month, prev: sub.paid_prev, first: sub.paid_first });
     const cur = cycle.month;
     let next = cycle.next;
-    // cliente novo com vencimento fixo e ainda sem pagamento: 1º pagamento proporcional, calculado para hoje
+    // cliente novo com vencimento fixo e ainda sem pagamento: 1º pagamento (e dia do vencimento) calculados para hoje
     let first = null;
+    let dueDay = sub.due_day;
     if (sub.first_month && !payments.length) {
-      const f = firstCharge(todayISO(), sub.due_day, sub.price_cents);
-      if (f) { first = { cents: f.cents, part_cents: f.part_cents, days: f.days, merged: f.merged, full: Boolean(f.full), next_due: f.next_due }; next = f.month; }
-      else next = month;
+      const t = firstTerms(todayISO(), cfg, sub.price_cents, sub.due_day);
+      const f = t.charge;
+      dueDay = t.due_day;
+      next = t.month;
+      if (f) first = { cents: f.cents, part_cents: f.part_cents, days: f.days, merged: f.merged, full: Boolean(f.full), next_due: f.next_due };
+      // do dia 4 ao dia 15: mensalidade cheia, e o dia do pagamento vira o vencimento
+      else if (t.same_day) first = { cents: t.cents, part_cents: t.cents, days: 0, merged: false, full: false, same_day: true, next_due: t.next_due };
     }
     subscription = {
-      status: sub.status, start_date: sub.start_date, due_day: sub.due_day, cancel_at: sub.cancel_at || null, seats: Number(sub.seats) || 1,
+      status: sub.status, start_date: sub.start_date, due_day: dueDay, cancel_at: sub.cancel_at || null, seats: Number(sub.seats) || 1,
       seat_emails: sub.seat_emails ? sub.seat_emails.split(/,\s*/).filter(Boolean) : [],
       plan: { id: sub.plan_id, name: sub.plan_name, price_cents: sub.price_cents, description: sub.plan_description,
         sold_out: sub.plan_sold_out && !HOLDS_LICENSE.includes(sub.status) },
@@ -523,15 +528,17 @@ memberApi.post('/subscribe', h(async (req) => {
     await run('UPDATE subscribers SET monthly_cents = ?, seats = ?, seat_emails = ? WHERE id = ?', [total, seats, seatEmails, sub.id]);
   }
 
-  // Cliente NOVO (nunca pagou): vencimento no dia fixo, com o 1º pagamento proporcional (pro rata)
+  // Cliente NOVO (nunca pagou): do dia 4 ao dia 15, mensalidade cheia e vencimento no dia em que pagar;
+  // nos outros dias, vencimento no dia fixo (dia 1 a 3: mensalidade cheia; depois, 1º pagamento proporcional).
+  // (o que fica gravado aqui é a condição de HOJE; se ele pagar outro dia, chargeFor recalcula para o dia do pagamento)
   const neverPaid = !(await get('SELECT 1 AS x FROM payments WHERE subscriber_id = ? LIMIT 1', [subId]));
   const now = await get('SELECT status, monthly_cents FROM subscribers WHERE id = ?', [subId]);
   if (neverPaid && now.status === 'aguardando') {
     const cfg = await prorataConfig();
     if (cfg.on) {
-      const f = firstCharge(today, cfg.day, now.monthly_cents);
+      const t = firstTerms(today, cfg, now.monthly_cents);
       await run('UPDATE subscribers SET due_day = ?, start_date = ?, first_month = ?, first_cents = ? WHERE id = ?',
-        [cfg.day, today, f ? f.month : today.slice(0, 7), f ? f.cents : now.monthly_cents, subId]);
+        [t.due_day, today, t.month, t.cents, subId]);
     } else {
       await run('UPDATE subscribers SET first_month = NULL, first_cents = NULL WHERE id = ?', [subId]);
     }

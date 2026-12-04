@@ -10,6 +10,7 @@ import { authProblems, logout, me, requestCode, requireAuth, verifyCode } from '
 import { ensureIncomingWebhook, startNoticeScheduler, whatsappConfigured } from './whatsapp.js';
 import { mpConfigured, syncDueAutopays, syncPendingCheckouts, scanPaymentIssues } from './mp.js';
 import { customerClock } from './time.js';
+import { presetSameDayRules } from './prorata.js';
 import { captchaStatus } from './captcha.js';
 
 // Rede de segurança: um erro inesperado é registrado no log em vez de derrubar o servidor.
@@ -86,6 +87,10 @@ app.listen(PORT, HOST, () => {
     console.log('Rotinas automáticas: DESLIGADAS (BACKGROUND_JOBS=off). Só responde às telas.');
     return;
   }
+  // Regra de dez/2026 ("vence no dia em que pagou", do dia 4 ao dia 15): deixa o painel já configurado, uma vez só
+  presetSameDayRules()
+    .then((r) => { if (r.applied) console.log(`Regra "vence no dia em que pagou": painel predefinido${r.changed ? ' (as inscrições passam a fechar no dia 15)' : ''}.`); })
+    .catch((e) => console.error('Predefinição da regra de vencimento:', e.message));
   startNoticeScheduler();
   // Em produção (APP_URL com https), a Evolution passa a avisar as mensagens recebidas (respostas SIM/NÃO)
   const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');

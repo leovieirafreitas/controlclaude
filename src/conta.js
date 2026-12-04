@@ -604,13 +604,18 @@ async function mountBrick() {
   });
 }
 
-/** Texto do 1º pagamento proporcional (cliente novo com vencimento fixo). Vazio se não se aplica. */
+/** Texto do 1º pagamento de cliente novo (cheio ou proporcional, conforme o dia). Vazio se não se aplica. */
 function firstChargeNote(sub) {
   const f = sub.first_charge;
   if (!f) return '';
   const monthly = brl(sub.plan.price_cents);
   const dias = `${f.days} dia${f.days > 1 ? 's' : ''}`;
   const due = `dia ${sub.due_day}`;
+  if (f.same_day) {
+    // do dia 4 ao dia 15: mensalidade cheia, e o dia do pagamento vira o vencimento
+    return `<strong>Primeiro pagamento: ${brl(f.cents)}</strong> (mensalidade cheia).
+       O dia em que você paga passa a ser o seu vencimento: pagando hoje, <strong>${monthly} todo ${due}</strong>, a partir de ${fmtDate(f.next_due)}.`;
+  }
   if (f.full) {
     return `<strong>Primeiro pagamento: ${brl(f.cents)}</strong> (mensalidade cheia, até o ${due}).
        Depois, <strong>${monthly} todo ${due}</strong>, a partir de ${fmtDate(f.next_due)}.`;

@@ -10,6 +10,10 @@ async function loadSettings() {
   // vencimento fixo (pro rata): sem nada salvo, vale ligado no dia 30
   if (!s.prorata_on) f.prorata_on.value = 'on';
   if (!s.prorata_day) f.prorata_day.value = 30;
+  // cliente novo que paga do dia 4 ao dia 15: vence no dia em que pagou (sem nada salvo, vale ligado)
+  if (!s.sameday_on) f.sameday_on.value = 'on';
+  if (!s.sameday_from) f.sameday_from.value = 4;
+  if (!s.sameday_to) f.sameday_to.value = 15;
   // janela de vendas: sem nada salvo, vale ligada do dia 1 ao dia 15
   if (!s.sales_window_on) f.sales_window_on.value = 'on';
   if (!s.sales_open_day) f.sales_open_day.value = 1;
@@ -75,6 +79,9 @@ export function initPlans() {
     const f = e.target;
     if (Number(f.sales_open_day.value || 1) > Number(f.sales_close_day.value || 15)) {
       return toast('O dia de abertura das inscrições precisa ser antes (ou igual) ao dia de fechamento.');
+    }
+    if (Number(f.sameday_from.value || 4) > Number(f.sameday_to.value || 15)) {
+      return toast('Em "vence no dia em que pagou", o primeiro dia precisa ser antes (ou igual) ao último.');
     }
     try {
       await api.saveSettings(Object.fromEntries(new FormData(e.target)));

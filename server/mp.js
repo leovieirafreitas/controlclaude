@@ -5,7 +5,7 @@
 // o servidor só recebe o token.
 import { todayISO } from './time.js';
 import { all, get, run } from './db.js';
-import { MAX_DUE_DAY } from './prorata.js';
+import { MAX_DUE_DAY, prorataConfig, sameDayToday } from './prorata.js';
 import { notifyPayment, notifyUnderpaid, notifyReactivated, notifyPaymentIssue, notifySwitchFailed } from './whatsapp.js';
 
 const TOKEN = process.env.MP_ACCESS_TOKEN || '';
@@ -100,6 +100,32 @@ export async function activateIfPaid(subId, month, paidNowCents) {
 }
 
 /**
+ * "Vence no dia em que pagou": 1º pagamento de cliente novo (vencimento fixo), no valor da mensalidade cheia,
+ * que ENTRA num dia da faixa (padrão: do dia 4 ao dia 15). O dia de hoje vira o vencimento e o pagamento quita
+ * o mês atual — mesmo que a cobrança tenha sido gerada em outro dia (ex.: Pix gerado no dia 3, com vencimento
+ * no dia 30, e pago no dia 4: passa a vencer todo dia 4).
+ * Fora da faixa (ou com valor diferente da mensalidade cheia) nada muda: vale o que foi combinado ao gerar a cobrança.
+ * Devolve o mês em que o pagamento deve ser registrado.
+ */
+async function sameDayFirstPayment(subId, month, amountCents) {
+  const s = await get(`
+    SELECT s.id, s.due_day, s.first_month, s.first_cents, COALESCE(s.monthly_cents, p.price_cents) AS price_cents,
+           EXISTS (SELECT 1 FROM payments WHERE subscriber_id = s.id) AS paid_before
+    FROM subscribers s JOIN plans p ON p.id = s.plan_id WHERE s.id = ?`, [subId]);
+  if (!s || !s.first_month || s.paid_before) return month; // só cliente novo, com vencimento fixo, no 1º pagamento
+  // só quando o que entrou é exatamente a mensalidade cheia (a proporcional é menor; a que junta o mês seguinte é maior)
+  if (!(Number(s.price_cents) > 0) || amountCents !== Number(s.price_cents)) return month;
+  const today = todayISO();
+  if (!sameDayToday(today, await prorataConfig())) return month;
+  const day = Number(today.slice(8, 10));
+  const now = today.slice(0, 7);
+  if (Number(s.due_day) !== day || s.first_month !== now || Number(s.first_cents) !== Number(s.price_cents)) {
+    await run('UPDATE subscribers SET due_day = ?, first_month = ?, first_cents = ? WHERE id = ?', [day, now, s.price_cents, s.id]);
+  }
+  return now;
+}
+
+/**
  * Registra o pagamento de um pedido aprovado (idempotente).
  * Retorna true se registrou agora.
  */
@@ -110,7 +136,7 @@ async function recordOrder(order) {
   const m = REF_RE.exec(order.external_reference || '');
   if (!m) return false;
   const [, subId, year, mm, switchId] = m;
-  const month = `${year}-${mm}`;
+  let month = `${year}-${mm}`;
   const sub = await get('SELECT id, status FROM subscribers WHERE id = ?', [Number(subId)]);
   if (!sub) return false;
   const payment = {
@@ -125,6 +151,10 @@ async function recordOrder(order) {
     const switched = await applySwitch(Number(switchId), payment);
     if (switched !== null) return switched;
   }
+
+  // 1º pagamento de cliente novo entrando do dia 4 ao dia 15: hoje vira o vencimento e o pagamento é do mês atual
+  // (pedido já registrado antes não é o 1º pagamento: sameDayFirstPayment devolve o mês como veio)
+  month = await sameDayFirstPayment(sub.id, month, payment.amountCents);
 
   const r = await run(`
     INSERT INTO payments (subscriber_id, ref_month, amount_cents, paid_at, method, notes, mp_payment_id)

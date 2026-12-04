@@ -259,10 +259,17 @@
           </div>
           <label>Chave Pix (mostrada depois do cadastro)<input name="pix_key" placeholder="CPF, CNPJ, e-mail, telefone ou chave aleatória"></label>
           <div class="row2">
-            <label>Vencimento no mesmo dia para clientes novos
-              <select name="prorata_on"><option value="on">Ligado (1º pagamento proporcional)</option><option value="off">Desligado (vence no dia em que assinou)</option></select>
+            <label>Dia fixo de vencimento para clientes novos
+              <select name="prorata_on"><option value="on">Ligado (vence no dia ao lado)</option><option value="off">Desligado (vence no dia em que assinou)</option></select>
             </label>
             <label>Dia do vencimento (1 a 30)<input name="prorata_day" type="number" min="1" max="30" step="1" placeholder="30"></label>
+          </div>
+          <label>Cliente novo que paga no meio do mês
+            <select name="sameday_on"><option value="on">Vence no dia em que pagou (paga a mensalidade cheia)</option><option value="off">Vence no dia fixo acima (1º pagamento proporcional)</option></select>
+          </label>
+          <div class="row2">
+            <label>Vale para quem paga do dia (1 a 28)<input name="sameday_from" type="number" min="1" max="28" step="1" placeholder="4"></label>
+            <label>Até o dia (1 a 28)<input name="sameday_to" type="number" min="1" max="28" step="1" placeholder="15"></label>
           </div>
           <label>Janela de vendas para clientes novos
             <select name="sales_window_on"><option value="on">Ligada (só assinam entre o dia de abertura e o de fechamento)</option><option value="off">Desligada (assinam qualquer dia)</option></select>
@@ -271,8 +278,9 @@
             <label>Abre as inscrições no dia (1 a 28)<input name="sales_open_day" type="number" min="1" max="28" step="1" placeholder="1"></label>
             <label>Fecha as inscrições no dia (1 a 28)<input name="sales_close_day" type="number" min="1" max="28" step="1" placeholder="15"></label>
           </div>
-          <p class="muted small">Com a janela ligada, cliente novo só assina e faz o 1º pagamento do dia de abertura até o dia de fechamento, todo mês. Fora desses dias a página de vendas mostra quando as inscrições abrem. Quem já é assinante paga normalmente em qualquer dia. Quem assina do dia 1 ao dia 3 paga a mensalidade cheia.</p>
-          <p class="muted small">Em fevereiro, o dia 29 ou 30 vira o último dia do mês. Cliente novo paga só os dias até o próximo vencimento e depois o valor cheio todo mês nesse dia. Faltando 7 dias ou menos, paga junto o mês seguinte. Quem já assina não muda.</p>
+          <p class="muted small"><strong>Como fica para o cliente novo:</strong> quem paga do dia 1 ao dia 3 paga a mensalidade cheia e vence todo mês no dia do vencimento escolhido acima. Quem paga nos dias de "vence no dia em que pagou" também paga a mensalidade cheia, e o dia em que pagou passa a ser o vencimento dele (exemplo: pagou dia 8, vence todo dia 8). Depois do dia de fechamento as inscrições ficam fechadas.</p>
+          <p class="muted small">Com a janela ligada, cliente novo só assina e faz o 1º pagamento do dia de abertura até o dia de fechamento, todo mês. Fora desses dias a página de vendas mostra quando as inscrições abrem. Quem já é assinante paga normalmente em qualquer dia e continua com o vencimento que tem.</p>
+          <p class="muted small">Em fevereiro, o dia 29 ou 30 vira o último dia do mês. Fora da faixa "vence no dia em que pagou" (e depois do dia 3), o cliente novo paga só os dias até o próximo vencimento e depois o valor cheio todo mês nesse dia; faltando 7 dias ou menos, paga junto o mês seguinte.</p>
           <label>Título principal<input name="headline" placeholder="Escolha seu plano e comece hoje."></label>
           <label>Subtítulo<input name="subheadline" placeholder="Cadastro em menos de um minuto. Você paga por Pix e fala direto com a gente pelo WhatsApp."></label>
         </form>

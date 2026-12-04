@@ -7,8 +7,13 @@
 //   assina dia 30 → mês cheio, sem ajuste
 //   assina dia 1, 2 ou 3 → paga a mensalidade cheia (R$ 200, sem desconto) e depois R$ 200 todo dia 30
 //
+// Exceção — "vence no dia em que pagou" (regra de dez/2026): quem faz o 1º pagamento do dia 4 ao dia 15 paga a
+// mensalidade CHEIA e passa a vencer no dia em que pagou (pagou dia 8 → R$ 200 agora e R$ 200 todo dia 8).
+// Depois do dia 15 as inscrições ficam fechadas pela janela de vendas (mais abaixo).
+//
 // Configuração (tabela settings): prorata_on = on|off (padrão: on) · prorata_day = 1..30 (padrão: 30; em mês mais curto, vale o último dia)
-import { get } from './db.js';
+// · sameday_on = on|off (padrão: on) · sameday_from = 1..28 (padrão: 4) · sameday_to = 1..28 (padrão: 15)
+import { all, run } from './db.js';
 
 export const PRORATA_DEFAULT_DAY = 30; // "final do mês": dia 30; em fevereiro, o último dia (28 ou 29)
 export const MAX_DUE_DAY = 30;
@@ -23,11 +28,35 @@ const MERGE_DAYS = 7; // faltando até 7 dias para o vencimento: cobra junto o m
 // Quem assina do dia 1 ao dia 3 paga a mensalidade cheia (sem desconto proporcional) e depois vence no dia combinado.
 export const FULL_PRICE_DAYS = 3;
 
+// Faixa "vence no dia em que pagou": 1º pagamento do dia 4 ao dia 15 = mensalidade cheia, e esse dia vira o vencimento.
+export const SAMEDAY_FROM_DEFAULT = 4;
+export const SAMEDAY_TO_DEFAULT = 15;
+
+const isOff = (v) => /^(off|0|false|nao|não)$/i.test(String(v || 'on').trim());
+const day28 = (v, def) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 28 ? n : def; };
+const CONFIG_KEYS = ['prorata_on', 'prorata_day', 'sameday_on', 'sameday_from', 'sameday_to'];
+
+/** Regras do 1º pagamento a partir dos valores salvos: { on, day, sameday: { on, from, to } } */
+export function prorataFrom(settings = {}) {
+  const d = Number(settings.prorata_day);
+  const to = day28(settings.sameday_to, SAMEDAY_TO_DEFAULT);
+  return {
+    on: !isOff(settings.prorata_on),
+    day: Number.isInteger(d) && d >= 1 && d <= MAX_DUE_DAY ? d : PRORATA_DEFAULT_DAY,
+    // começo depois do fim: a faixa vira só o dia do fim
+    sameday: { on: !isOff(settings.sameday_on), from: Math.min(day28(settings.sameday_from, SAMEDAY_FROM_DEFAULT), to), to },
+  };
+}
+
 export async function prorataConfig() {
-  const rows = await Promise.all(['prorata_on', 'prorata_day'].map((k) => get('SELECT value FROM settings WHERE key = ?', [k])));
-  const on = !/^(off|0|false|nao|não)$/i.test(String(rows[0]?.value || 'on').trim());
-  const d = Number(rows[1]?.value);
-  return { on, day: Number.isInteger(d) && d >= 1 && d <= MAX_DUE_DAY ? d : PRORATA_DEFAULT_DAY };
+  const rows = await all(`SELECT key, value FROM settings WHERE key IN (${CONFIG_KEYS.map(() => '?').join(', ')})`, CONFIG_KEYS);
+  return prorataFrom(Object.fromEntries(rows.map((r) => [r.key, r.value])));
+}
+
+/** Hoje cai na faixa "vence no dia em que pagou"? (só existe com o vencimento fixo ligado; desligado, todo dia já é assim) */
+export function sameDayToday(todayISO, cfg) {
+  const d = Number(String(todayISO).slice(8, 10));
+  return Boolean(cfg?.on && cfg.sameday?.on && d >= cfg.sameday.from && d <= cfg.sameday.to);
 }
 
 const ym = (y, m) => { // m: 1..12, aceita estouro (13 = janeiro do ano seguinte)
@@ -72,6 +101,28 @@ export function firstCharge(todayISO, dueDay, monthlyCents) {
     return { cents: part + monthly, month: ym(y, m + 1), days, part_cents: part, merged: true, next_due: iso(y, m + 2) };
   }
   return { cents: part, month: ym(y, m), days, part_cents: part, merged: false, next_due: dueISO };
+}
+
+/**
+ * Condições do 1º pagamento de quem paga HOJE (cliente novo, ainda sem nenhum pagamento):
+ *   { due_day, same_day, charge, month, cents, next_due }
+ *   - due_day: dia do vencimento que passa a valer · same_day: hoje está na faixa "vence no dia em que pagou"
+ *   - charge: resultado de firstCharge (proporcional, cheio do dia 1 ao 3...) ou null quando é mês cheio sem ajuste
+ *   - month: mês (AAAA-MM) que o pagamento quita · cents: quanto pagar agora · next_due: próxima mensalidade cheia
+ * currentDueDay: dia que a assinatura já tem; só é usado se o vencimento fixo foi desligado depois do cadastro.
+ */
+export function firstTerms(todayISO, cfg, monthlyCents, currentDueDay) {
+  const today = String(todayISO).slice(0, 10);
+  const month = today.slice(0, 7);
+  const monthly = Math.max(0, Math.round(Number(monthlyCents) || 0));
+  const sameDay = sameDayToday(today, cfg);
+  const dueDay = sameDay ? Number(today.slice(8, 10)) : cfg.on ? cfg.day : (Number(currentDueDay) || cfg.day);
+  const f = firstCharge(today, dueDay, monthly); // na faixa, hoje É o vencimento: null (mês cheio, sem ajuste)
+  return {
+    due_day: dueDay, same_day: sameDay, charge: f,
+    month: f ? f.month : month, cents: f ? f.cents : monthly,
+    next_due: f ? f.next_due : dueDate(shiftMonth(month, 1), dueDay),
+  };
 }
 
 // ------------------------------------------------------------------ qual mês está em cobrança
@@ -127,11 +178,11 @@ export const SALES_OPEN_DEFAULT = 1;
 export const SALES_CLOSE_DEFAULT = 15;
 
 const MONTHS_PT = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-const dayNum = (v, def) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 28 ? n : def; };
+const dayNum = day28;
 
 /** Situação da janela hoje, a partir dos valores salvos: { on, open_day, close_day, open, opens_on (AAAA-MM-DD), opens_label } */
 export function salesWindow(todayISO, settings = {}) {
-  const on = !/^(off|0|false|nao|não)$/i.test(String(settings.sales_window_on || 'on').trim());
+  const on = !isOff(settings.sales_window_on);
   const close = dayNum(settings.sales_close_day, SALES_CLOSE_DEFAULT);
   const first = Math.min(dayNum(settings.sales_open_day, SALES_OPEN_DEFAULT), close); // abertura depois do fechamento: abre no próprio dia de fechamento
   const [y, m, d] = String(todayISO).slice(0, 10).split('-').map(Number);
@@ -144,8 +195,34 @@ export function salesWindow(todayISO, settings = {}) {
 
 export async function salesWindowToday(todayISO) {
   const keys = ['sales_window_on', 'sales_open_day', 'sales_close_day'];
-  const rows = await Promise.all(keys.map((k) => get('SELECT value FROM settings WHERE key = ?', [k])));
-  return salesWindow(todayISO, Object.fromEntries(keys.map((k, i) => [k, rows[i]?.value])));
+  const rows = await all(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => '?').join(', ')})`, keys);
+  return salesWindow(todayISO, Object.fromEntries(rows.map((r) => [r.key, r.value])));
 }
 
 export const salesClosedMessage = (w) => `As inscrições estão fechadas no momento (abertas do dia ${w.open_day} ao dia ${w.close_day} de cada mês). Elas abrem em ${w.opens_label}.`;
+
+// ------------------------------------------------------------------ predefinição de dez/2026
+//
+// Pedido do Leonardo (04/12/2026): do dia 4 ao dia 15 o vencimento é o dia do pagamento, e isso "só até o dia 15".
+// No painel dele as inscrições fechavam no dia 10; para a regra valer até o dia 15, o fechamento passa para o dia 15.
+// Roda UMA vez só (a chave rules_preset marca que já foi feito): depois disso vale o que for salvo no painel.
+// Quem já estava com o fechamento no dia 15 ou depois não é alterado.
+export const RULES_PRESET = '2026-12-vence-no-dia-do-pagamento';
+
+/** Devolve { applied, changed }: applied = rodou agora (1ª vez) · changed = o dia de fechamento foi alterado. */
+export async function presetSameDayRules() {
+  // um comando só (o marcador e a mudança entram juntos ou não entram)
+  const r = await run(`
+    WITH mark AS (
+      INSERT INTO settings (key, value) VALUES ('rules_preset', ?::text)
+      ON CONFLICT (key) DO NOTHING RETURNING key
+    ), upd AS (
+      INSERT INTO settings (key, value) SELECT 'sales_close_day', ?::text FROM mark
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value
+        WHERE CASE WHEN settings.value ~ '^[0-9]{1,3}$' THEN settings.value::int < excluded.value::int ELSE true END
+      RETURNING value
+    )
+    SELECT (SELECT count(*) FROM mark) AS marked, (SELECT count(*) FROM upd) AS changed`, [RULES_PRESET, String(SALES_CLOSE_DEFAULT)]);
+  const row = r.rows[0] || {};
+  return { applied: Number(row.marked) > 0, changed: Number(row.changed) > 0 };
+}

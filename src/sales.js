@@ -19,6 +19,34 @@ function spots(p) {
   return `<p class="spots">${n === 1 ? 'Resta só 1 vaga' : `Restam ${n} vagas`}</p>`;
 }
 
+/** Resposta de "Quando vence a mensalidade?" com o vencimento fixo ligado, conforme as regras salvas no painel. */
+function dueAnswer(s) {
+  const off = (v) => /^(off|0|false|nao|não)$/i.test(String(v || 'on').trim());
+  const num = (v, def, max = 28) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= max ? n : def; };
+  const day = num(s.prorata_day, 30, 30);
+  const feb = day > 28 ? ' (em fevereiro, no último dia do mês)' : '';
+  const tail = ' Avisamos você pelo WhatsApp antes do vencimento.';
+  const prorated = `o primeiro pagamento é só dos dias até o próximo dia ${day} (valor proporcional) e, a partir daí, a mensalidade cheia todo dia ${day}${feb}`;
+  if (off(s.sameday_on)) {
+    return `Todo dia ${day}. Quem assina do dia 1 ao dia 3 paga a mensalidade cheia; nos outros dias, ${prorated}.${tail}`;
+  }
+  // "vence no dia em que pagou": do dia 4 ao dia 15 (padrão), mensalidade cheia e o dia do pagamento vira o vencimento
+  const to = num(s.sameday_to, 15);
+  const from = Math.min(num(s.sameday_from, 4), to);
+  const ex = Math.min(to, Math.max(from, 8));
+  const lastEarly = Math.min(3, from - 1);
+  const early = lastEarly < 1 ? ''
+    : ` ${lastEarly === 1 ? 'No dia 1' : `Do dia 1 ao dia ${lastEarly}`}: você paga a mensalidade cheia e ela vence todo dia ${day}${feb}.`;
+  // último dia em que cliente novo consegue assinar (janela de vendas): a faixa mostrada não passa dele
+  const lastOpen = off(s.sales_window_on) ? 31 : num(s.sales_close_day, 15);
+  const shownTo = Math.min(to, lastOpen);
+  if (shownTo < from) return `Todo dia ${day}. Quem assina do dia 1 ao dia 3 paga a mensalidade cheia; nos outros dias, ${prorated}.${tail}`;
+  const sameDay = ` ${from === shownTo ? `No dia ${from}` : `Do dia ${from} ao dia ${shownTo}`}: você paga a mensalidade cheia e ela passa a vencer todo mês no dia em que você pagou (pagou dia ${Math.min(ex, shownTo)}, vence todo dia ${Math.min(ex, shownTo)}).`;
+  // sobram dias de inscrição fora das duas faixas? (janela desligada, fechamento depois da faixa ou faixa começando depois do dia 4)
+  const others = from > 4 || lastOpen > to ? ` Nos outros dias, ${prorated}.` : '';
+  return `Depende do dia do seu primeiro pagamento.${early}${sameDay}${others}${tail}`;
+}
+
 let lastPlans = '';
 
 function renderPlans(plans, sales = { open: true }) {
@@ -66,10 +94,7 @@ function applySettings(settings) {
   if (settings.headline) $('#headline').textContent = settings.headline;
   if (settings.subheadline) $('#subheadline').textContent = settings.subheadline;
   // vencimento no mesmo dia para todos (1º pagamento proporcional)
-  if (!/^(off|0|false)$/i.test(settings.prorata_on || 'on') && $('#faq-due')) {
-    const day = Number(settings.prorata_day) || 30;
-    $('#faq-due').textContent = `Todo dia ${day}. Quem assina do dia 1 ao dia 3 paga a mensalidade cheia; nos outros dias, o primeiro pagamento é só dos dias até o próximo dia ${day} (valor proporcional). A partir daí, a mensalidade cheia todo dia ${day}${day > 28 ? ' (em fevereiro, no último dia do mês)' : ''}. Avisamos você pelo WhatsApp antes do vencimento.`;
-  }
+  if (!/^(off|0|false)$/i.test(settings.prorata_on || 'on') && $('#faq-due')) $('#faq-due').textContent = dueAnswer(settings);
   const wa = waLink(settings.whatsapp, 'Olá! Tenho uma dúvida sobre os planos.');
   if (wa) {
     $('#wa-float').href = wa;

@@ -85,6 +85,23 @@ Você pode editar ou criar planos na aba **Planos**.
 - **Pendente**: não pagou ainda, mas o vencimento não passou
 - **Atrasado**: não pagou e o vencimento já passou
 
+## Vencimento de cliente novo (1º pagamento)
+
+Regra em `server/prorata.js`, configurada no painel em **Planos → Página de vendas**:
+
+| Dia do 1º pagamento | Quanto paga | Vencimento |
+|---|---|---|
+| 1 a 3 | mensalidade cheia | todo dia 30 (em fevereiro, o último dia do mês) |
+| 4 a 15 | mensalidade cheia | o dia em que pagou (pagou dia 8, vence todo dia 8) |
+| depois do dia 15 | inscrições fechadas (janela de vendas) | - |
+
+- A faixa "vence no dia em que pagou" fica em `settings`: `sameday_on` (padrão `on`), `sameday_from` (padrão 4) e
+  `sameday_to` (padrão 15). Desligada, quem paga depois do dia 3 volta a pagar proporcional até o dia fixo.
+- Vale o dia em que o pagamento entra: um Pix gerado no dia 3 e pago no dia 4 passa a vencer todo dia 4.
+- Só muda o 1º pagamento de quem nunca pagou. Quem já é assinante continua com o vencimento que tem.
+- Com a janela de vendas desligada (ou fechando depois do dia 15), quem paga fora das duas faixas segue a regra
+  antiga: proporcional até o dia fixo e, faltando 7 dias ou menos, junto com o mês seguinte.
+
 ## Backup
 
 Os dados ficam no Supabase. Faça backup em Supabase → Database → Backups.
