@@ -386,7 +386,8 @@ function render(data) {
     const failed = apOn && !next.current_paid && active && ap.next_charge_date && ap.next_charge_date < new Date().toLocaleDateString('sv-SE');
     $('#autopay-row').classList.toggle('hidden', !ap);
     $('#autopay').textContent = !ap ? '' : apOn ? `Ligada · ${card}` : 'Pausada (cancelamento agendado)';
-    $('#card-btn').classList.toggle('hidden', !ap || cancelled);
+    // trocar cartão só com a renovação ligada: o Mercado Pago não aceita a troca numa assinatura pausada
+    $('#card-btn').classList.toggle('hidden', !apOn || cancelled);
     $('#due').textContent = apOn && nextDate ? `Próxima cobrança em ${nextDate}` : `Todo dia ${sub.due_day}`;
 
     const showPay = can_pay && !scheduled && !sub.plan.sold_out && sales.open && (!apOn || failed);

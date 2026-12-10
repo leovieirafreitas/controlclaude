@@ -493,7 +493,9 @@ const BACK_URL = APP_URL.startsWith('https://') ? `${APP_URL}/conta` : 'https://
 
 const autopayReject = (err) => {
   const msg = String(err.data?.message || err.message || '');
-  if (/CC_VAL_433|rejected|card_token|Invalid_payment_method|Unsupported_credit_card/i.test(msg)) {
+  // 402 "Subscription payment required": na TROCA de cartão é assim que o Mercado Pago avisa que o cartão novo
+  // não passou na validação (a mensagem vem só como "Unknown error")
+  if (err.mpStatus === 402 || /CC_VAL_433|rejected|card_token|Invalid_payment_method|Unsupported_credit_card/i.test(msg)) {
     return /Unsupported_credit_card|Invalid_payment_method/i.test(msg)
       ? 'Este cartão não aceita cobrança mensal automática. Tente outro cartão de crédito.'
       : 'O Mercado Pago não aprovou este cartão. Confira se nome, CPF e e-mail são do dono do cartão e se as compras online estão liberadas no app do banco. Se não der, tente outro cartão de crédito ou fale com a gente no WhatsApp.';
@@ -624,14 +626,88 @@ export async function startAutopay(sub, plan, card, deviceId) {
   return { status: 'pending', message: 'Cartão autorizado! A primeira cobrança está sendo processada e seu plano é ativado assim que for aprovada.' };
 }
 
-/** Troca o cartão da renovação automática sem cobrar agora. */
+// Troca de cartão: quantas vezes tentar e quanto esperar (a espera cresce: 3 s, 4 s, 5 s) quando o Mercado Pago falha
+const CARD_CHANGE_TRIES = 4;
+const CARD_CHANGE_WAIT_MS = Number(process.env.CARD_CHANGE_WAIT_MS ?? 3000);
+const pause = (ms) => new Promise((s) => setTimeout(s, ms));
+
+/**
+ * Troca o cartão da renovação automática sem cobrar agora.
+ *
+ * O pedido de troca do Mercado Pago (PUT /preapproval) falha de três jeitos mesmo com tudo certo, sempre que a
+ * assinatura foi mexida poucos segundos antes (por nós ou por um processo interno dele). Medido no ambiente de teste
+ * em 10/12/2026:
+ *  1. responde erro interno (500: "Internal Error…" ou "Unexpected error from Recurring Service Subscription"), não
+ *     troca o cartão e aceita o MESMO token poucos segundos depois (5 de 28 trocas);
+ *  2. responde "ok" sem mexer em nada (a data de modificação da assinatura não muda);
+ *  3. responde "ok", troca, e em menos de 1 segundo regrava a assinatura com o cartão antigo.
+ * Por isso: tentamos de novo sozinhos nos casos 1 e 2 e, antes de dizer "cartão atualizado", conferimos o caso 3.
+ */
 export async function changeAutopayCard(sub, card) {
-  try {
-    await mp(`/preapproval/${encodeURIComponent(sub.mp_preapproval_id)}`, { method: 'PUT', body: { card_token_id: card.token } });
-  } catch (err) {
-    const message = autopayReject(err);
-    if (message) return { status: 'rejected', message };
-    throw err;
+  const path = `/preapproval/${encodeURIComponent(sub.mp_preapproval_id)}`;
+  // undefined = não deu para consultar a assinatura (nesse caso nada é presumido)
+  const read = async () => { try { return await mp(path); } catch { return undefined; } };
+  const describe = (p) => (p
+    ? `status ${p.status}, semáforo ${p.summarized?.semaphore ?? '-'}, cobranças pendentes ${p.summarized?.pending_charge_quantity ?? 0}, ` +
+      `última alteração ${Number.isFinite(Date.parse(p.last_modified)) ? `há ${Math.round((Date.now() - Date.parse(p.last_modified)) / 1000)} s` : 'desconhecida'}`
+    : 'não foi possível consultar');
+  const before = await read();
+  let changed = null; // assinatura devolvida pelo Mercado Pago quando a troca é aceita
+  let err = null;
+  let hiccups = 0; // tentativas perdidas por falha do Mercado Pago (casos 1 e 2)
+  for (let attempt = 1; attempt <= CARD_CHANGE_TRIES; attempt++) {
+    if (attempt > 1) await pause(CARD_CHANGE_WAIT_MS * (1 + (attempt - 2) / 3));
+    try {
+      const out = await mp(path, { method: 'PUT', body: { card_token_id: card.token } });
+      // caso 2: "ok" sem mexer em nada (até a troca pelo mesmo cartão muda a data de modificação)
+      if (before?.last_modified && out?.last_modified === before.last_modified) {
+        hiccups++;
+        err = new Error(`Mercado Pago: respondeu "ok" à troca de cartão sem trocar (assinante ${sub.id})`);
+        console.error(`${err.message}, tentativa ${attempt} de ${CARD_CHANGE_TRIES}`);
+        continue;
+      }
+      changed = out;
+      err = null;
+      break;
+    } catch (e) {
+      err = e;
+      if (!(e.mpStatus >= 500)) break; // recusa ou pedido inválido: tentar de novo não muda a resposta
+      hiccups++; // caso 1
+      console.error(`Troca de cartão (assinante ${sub.id}): erro interno do Mercado Pago na tentativa ${attempt} de ${CARD_CHANGE_TRIES}:`, e.message);
+    }
+  }
+  if (err) {
+    const msg = String(err.data?.message || err.message || '');
+    if (/token was used/i.test(msg)) {
+      // o token já foi gasto: se foi numa tentativa que respondeu com falha, o cartão da assinatura mudou
+      const now = hiccups && before ? await read() : undefined;
+      if (!(now?.card_id && now.card_id !== before.card_id)) {
+        return { status: 'rejected', message: 'Não conseguimos confirmar a troca do cartão. Digite os dados do cartão de novo.' };
+      }
+      changed = now;
+    } else if (/paused preapproval/i.test(msg)) {
+      return { status: 'rejected', message: 'Sua renovação automática está pausada porque o cancelamento está agendado. Para trocar o cartão, primeiro clique em "Manter meu plano".' };
+    } else {
+      const message = autopayReject(err);
+      if (message) return { status: 'rejected', message };
+      // desistimos: o erro segue para o aviso do admin já com o estado da assinatura (o servidor não guarda registros)
+      if (hiccups) err.message += ` · troca de cartão falhou em ${hiccups} tentativa(s) · assinatura: ${describe(await read())}`;
+      throw err;
+    }
+  }
+  // caso 3: a troca foi aceita; confere se o Mercado Pago não a desfez logo em seguida. A consulta dele às vezes ainda
+  // mostra o cartão antigo por alguns segundos depois de uma troca que valeu: só conta como desfeita se 3 consultas
+  // seguidas (2 s, 4 s e 6 s depois) mostrarem outro cartão. Se a consulta falhar, vale o "ok" que ele deu.
+  if (before && changed?.card_id && changed.card_id !== before.card_id) {
+    let now;
+    for (let look = 1; look <= 3; look++) {
+      await pause(CARD_CHANGE_WAIT_MS * (2 / 3));
+      now = await read();
+      if (!now || now.card_id === changed.card_id) break;
+    }
+    if (now && now.card_id !== changed.card_id) {
+      throw new Error(`Mercado Pago: aceitou a troca de cartão e desfez logo depois (assinante ${sub.id}) · assinatura: ${describe(now)}`);
+    }
   }
   await run('UPDATE subscribers SET card_last4 = NULL, card_brand = ? WHERE id = ?', [card.payment_method_id || null, sub.id]);
   return { status: 'approved', message: 'Cartão atualizado! As próximas cobranças serão feitas nele.' };
