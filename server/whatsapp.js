@@ -810,41 +810,11 @@ async function autopayNoticesFor(s, month, daysLeft, due) {
 // ------------------------------------------------------------------ recuperação de quem escolheu o plano e não pagou
 
 /**
- * O pedido continua parado (assinatura "aguardando", sem nenhum pagamento)? Lê do banco na hora.
- * Devolve os contatos do pedido, ou null se ele pagou ou se a assinatura foi apagada no painel.
- */
-const checkoutOpen = (subscriberId) => get(`
-  SELECT s.id, s.email, s.phone FROM subscribers s
-  WHERE s.id = ? AND s.status = 'aguardando' AND NOT EXISTS (SELECT 1 FROM payments WHERE subscriber_id = s.id)`, [subscriberId]);
-
-/**
- * Quem fez este pedido já é assinante em OUTRO cadastro (plano ativo com o mesmo WhatsApp ou o mesmo e-mail)?
- * Acontece quando o assinante cria uma segunda conta com outro e-mail e escolhe um plano de novo, ou quando ele
- * foi lançado à mão no painel e depois criou a conta dele. Para o sistema é um pedido novo sem pagamento, mas quem
- * receberia "falta pagar" é alguém que já paga. Devolve o cadastro ativo encontrado, ou null.
- */
-async function activeTwin(s) {
-  const key = phoneKey(s.phone);
-  const email = String(s.email || '').trim().toLowerCase();
-  if (!key && !email) return null;
-  const actives = await all("SELECT id, name, email, phone FROM subscribers WHERE status = 'ativo' AND id <> ?", [s.id]);
-  return actives.find((a) => (key && phoneKey(a.phone) === key) || (email && String(a.email || '').trim().toLowerCase() === email)) || null;
-}
-
-/** No instante de enviar o lembrete: o pedido continua parado e não é de quem já é assinante? */
-async function checkoutRemindable(subscriberId) {
-  const s = await checkoutOpen(subscriberId);
-  return Boolean(s) && !(await activeTwin(s));
-}
-
-/**
  * Cliente novo que escolheu o plano (status "aguardando") e ainda não fez nenhum pagamento:
  *  - 1 hora depois: lembrete com o link para pagar;
  *  - 24 horas depois: último lembrete + aviso para o admin.
  * Se ele pagar antes, nada é enviado. Só envia no horário configurado no painel (padrão 9h às 20h);
  * fora desse horário, a mensagem espera o próximo horário de envio. Considera só pedidos dos últimos 7 dias.
- * Quem já é assinante em outro cadastro (mesmo WhatsApp ou mesmo e-mail, plano ativo) não recebe lembrete de
- * pagamento: o admin é avisado nas 24 horas de que o pedido parece cadastro repetido.
  */
 export async function runCheckoutReminders() {
   if (!canSend) return;
@@ -860,21 +830,13 @@ export async function runCheckoutReminders() {
       AND NOT EXISTS (SELECT 1 FROM payments WHERE subscriber_id = s.id)`);
 
   for (const s of pending) {
-    // A lista acima foi lida quando a conferência começou, e a fila anda devagar: na vez deste pedido, confere de
-    // novo se ele continua parado (o cliente pode ter pago, ou o admin apagado a assinatura, nesse meio-tempo).
-    if (!(await checkoutOpen(s.id))) continue;
     const value = brl(s.price_cents);
-    const twin = await activeTwin(s); // já é assinante em outro cadastro: não recebe lembrete de pagamento
-    const remind = Boolean(s.phone && CUSTOMER_ON && !twin);
-    // conferido de novo no instante de enviar, depois da espera na fila
-    const atSend = { stillValid: () => checkoutRemindable(s.id) };
+    const link = accountLink();
 
     if (s.hours >= 24) {
       await claim('checkout_1h', s.id, 'inicio'); // passou do prazo do 1º lembrete: vai direto para o último
-      if (remind) {
-        await sendScheduled('checkout_24h', s.id, 'inicio', s.phone, await waText('wa_checkout_24h', varsFor(s)), atSend);
-        // o lembrete pode ter esperado alguns minutos na fila: o aviso ao admin só sai se o pedido continua parado
-        if (!(await checkoutOpen(s.id))) continue;
+      if (s.phone && CUSTOMER_ON) {
+        await sendScheduled('checkout_24h', s.id, 'inicio', s.phone, await waText('wa_checkout_24h', varsFor(s)));
       }
       await pushOnce('push_checkout', s.id, 'inicio', varsFor(s));
       if (whatsappConfigured && (await claim('checkout_admin', s.id, 'inicio'))) {
@@ -885,16 +847,11 @@ export async function runCheckoutReminders() {
           `📦 *Plano escolhido:* ${s.plan_name} (${value}/mês)`,
           `📅 *Escolheu o plano em:* ${new Date(s.created_at).toLocaleString('pt-BR', { timeZone: TZ, dateStyle: 'short', timeStyle: 'short' })}`,
           '',
-          ...(twin ? [
-            '⚠️ _Ele já é assinante com plano ativo em outro cadastro, por isso não recebe lembrete de pagamento. Parece conta repetida._',
-            `👤 *Cadastro ativo:* ${twin.name}${twin.email ? ` (${twin.email})` : ''}`,
-          ] : [
-            s.phone && CUSTOMER_ON ? '_Ele recebeu lembretes com 1h e 24h. Vale um contato pessoal._' : '⚠️ _Cliente sem WhatsApp cadastrado: não recebeu lembretes._',
-          ]),
+          s.phone && CUSTOMER_ON ? '_Ele recebeu lembretes com 1h e 24h. Vale um contato pessoal._' : '⚠️ _Cliente sem WhatsApp cadastrado: não recebeu lembretes._',
         ].join('\n'));
       }
-    } else if (remind) {
-      await sendScheduled('checkout_1h', s.id, 'inicio', s.phone, await waText('wa_checkout_1h', varsFor(s)), atSend);
+    } else if (s.phone && CUSTOMER_ON) {
+      await sendScheduled('checkout_1h', s.id, 'inicio', s.phone, await waText('wa_checkout_1h', varsFor(s)));
     }
   }
 }

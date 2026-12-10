@@ -135,12 +135,6 @@ escolhido na aba WhatsApp do painel (padrão: das 9h às 20h, fuso `NOTIFY_TIMEZ
 (tabela `notifications_sent`); se o envio falhar, a nova tentativa fica para dali a cerca de 1 hora. Mensagens ao cliente só saem se ele
 informou WhatsApp; desligue todas com `WHATSAPP_CUSTOMER_MESSAGES=off`.
 
-Os dois lembretes de "escolheu o plano e não pagou" não vão para quem já é assinante: se o WhatsApp ou o e-mail do
-pedido já é de alguém com plano ativo em outro cadastro (o assinante criou uma segunda conta com outro e-mail, ou
-foi lançado à mão no painel e depois criou a conta dele), o cliente não recebe nada e, nas 24 horas, o admin é
-avisado de que parece conta repetida. O lembrete também é conferido no instante do envio: quem paga (ou tem a
-assinatura apagada no painel) enquanto a mensagem espera a vez na fila não recebe.
-
 ## Produção (Easypanel / Docker)
 
 O projeto tem `Dockerfile`. No Easypanel: Fonte **Git** → `https://github.com/leovieirafreitas/controlclaude.git`, ramo `main`;

@@ -193,14 +193,14 @@ export const CATALOG = [
       'Tudo bem, {nome}. Seu acesso continua até *{acesso_ate}* e depois o plano será encerrado.', '',
       'Obrigado por ter sido nosso assinante! Se quiser voltar, é só assinar de novo pelo site. 💛']) },
 
-  { key: 'wa_checkout_1h', channel: 'whatsapp', group: 'Não concluiu o pagamento', label: '1 hora depois', hint: 'Escolheu o plano e não pagou em 1 hora. Não vai para quem já é assinante em outro cadastro.',
+  { key: 'wa_checkout_1h', channel: 'whatsapp', group: 'Não concluiu o pagamento', label: '1 hora depois', hint: 'Escolheu o plano e não pagou em 1 hora.',
     on: true, vars: ['nome', 'plano', 'valor', 'formas_pagamento', 'link'], body: w([
       'Oi, {nome}! 👋', '',
       'Vi que você escolheu o plano *{plano}* ({valor}/mês), mas o pagamento ainda não foi concluído.', '',
       'Você pode pagar com {formas_pagamento} aqui:',
       '👉 {link}', '',
       'Precisa de ajuda? É só responder esta mensagem.']) },
-  { key: 'wa_checkout_24h', channel: 'whatsapp', group: 'Não concluiu o pagamento', label: '24 horas depois', hint: 'Último lembrete, 24 horas depois de escolher o plano. Não vai para quem já é assinante em outro cadastro.',
+  { key: 'wa_checkout_24h', channel: 'whatsapp', group: 'Não concluiu o pagamento', label: '24 horas depois', hint: 'Último lembrete, 24 horas depois de escolher o plano.',
     on: true, vars: ['nome', 'plano', 'valor', 'formas_pagamento', 'link'], body: w([
       'Oi, {nome}! 😊', '',
       'Sua assinatura do *{plano}* ({valor}/mês) ainda está esperando o pagamento para ser ativada.', '',
